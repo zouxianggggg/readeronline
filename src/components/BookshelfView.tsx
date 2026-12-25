@@ -7,6 +7,7 @@ import {
   FolderPlus,
   LayoutGrid,
   List,
+  LogOut,
   Moon,
   MoreHorizontal,
   Pin,
@@ -18,6 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Book, BookContentRecord, ReaderThemeConfig } from '../types';
+import type { GitHubAuthSession } from '../utils/githubAuth';
 import { BookCover } from './BookCover';
 import { ImportModal } from './ImportModal';
 import { BookEditModal } from './BookEditModal';
@@ -28,6 +30,8 @@ interface BookshelfViewProps {
   books: Book[];
   categories: string[];
   theme: ReaderThemeConfig;
+  authSession: GitHubAuthSession;
+  onLogout: () => void;
   onOpenBook: (book: Book) => void;
   onImportBooks: (items: { book: Book; content: BookContentRecord }[]) => Promise<void>;
   onUpdateBook: (book: Book) => Promise<void>;
@@ -55,6 +59,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   books,
   categories,
   theme,
+  authSession,
+  onLogout,
   onOpenBook,
   onImportBooks,
   onUpdateBook,
@@ -296,6 +302,29 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             >
               <Plus className="h-4 w-4" />
               <span>导入小说</span>
+            </button>
+            <button
+              onClick={() => {
+                if (window.confirm(`确定退出 @${authSession.login} 并锁定书房吗？（本地书籍与进度不会丢失）`)) {
+                  onLogout();
+                }
+              }}
+              title={`当前登录 @${authSession.login}，点击锁定并退出`}
+              className="flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs transition hover:opacity-80"
+              style={{
+                background: theme.surface,
+                borderColor: theme.border,
+                color: theme.textMuted,
+              }}
+            >
+              {authSession.avatarUrl ? (
+                <img
+                  src={authSession.avatarUrl}
+                  alt={authSession.login}
+                  className="h-5 w-5 rounded-full object-cover"
+                />
+              ) : null}
+              <LogOut className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -937,6 +966,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         onClose={() => setStatsOpen(false)}
         books={books}
         theme={theme}
+        authSession={authSession}
         onDataChanged={onRefreshAll}
       />
     </div>

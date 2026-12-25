@@ -3,8 +3,11 @@ import {
   BarChart3,
   BookOpen,
   Clock,
+  CloudDownload,
+  CloudUpload,
   Download,
   Flame,
+  Loader2,
   NotebookPen,
   Plus,
   Sparkles,
@@ -30,6 +33,14 @@ import {
   saveReplacementRule,
   type BackupPayload,
 } from '../utils/storage';
+import {
+  loadSyncConfig,
+  pullBackupFromGitHubRepo,
+  pushBackupToGitHubRepo,
+  saveSyncConfig,
+  type GitHubAuthSession,
+  type GitHubSyncConfig,
+} from '../utils/githubAuth';
 import { generateId } from '../utils/parsers';
 
 interface StatsModalProps {
@@ -37,6 +48,7 @@ interface StatsModalProps {
   onClose: () => void;
   books: Book[];
   theme: ReaderThemeConfig;
+  authSession: GitHubAuthSession;
   onDataChanged: () => Promise<void>;
 }
 
@@ -75,6 +87,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
   onClose,
   books,
   theme,
+  authSession,
   onDataChanged,
 }) => {
   const [tab, setTab] = useState<'stats' | 'backup' | 'rules'>('stats');
@@ -82,6 +95,8 @@ export const StatsModal: React.FC<StatsModalProps> = ({
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [rules, setRules] = useState<ReplacementRule[]>([]);
   const [statusMessage, setStatusMessage] = useState('');
+  const [syncConfig, setSyncConfig] = useState<GitHubSyncConfig>(() => loadSyncConfig());
+  const [syncBusy, setSyncBusy] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   // New rule inputs
@@ -510,11 +525,141 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 
           {tab === 'backup' && (
             <div className="space-y-4 text-xs">
+              {/* Optional GitHub Private Repo Sync */}
               <div
                 className="rounded-2xl border p-4"
                 style={{ borderColor: theme.border }}
               >
-                <h3 className="text-sm font-semibold">阅读数据 JSON 备份与恢复</h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">GitHub 私有仓库跨设备云同步（可选）</h3>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style={{ background: theme.accentSoft, color: theme.accent }}
+                  >
+                    @{authSession.login}
+                  </span>
+                </div>
+                <p className="mt-1 leading-relaxed" style={{ color: theme.textMuted }}>
+                  可将阅读进度、书签、划线笔记、阅读统计与排版设置同步到你自己的<strong>私有 GitHub 仓库</strong>（不含小说本体）。需为当前登录 Token 授予目标仓库的 <code>Contents: Read and write</code> 权限。
+                </p>
+
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={syncConfig.repo}
+                    onChange={(e) => {
+                      const next = { ...syncConfig, repo: e.target.value };
+                      setSyncConfig(next);
+                      saveSyncConfig(next);
+                    }}
+                    placeholder="owner/private-repo"
+                    className="rounded-xl border px-3 py-2 font-mono text-xs outline-none sm:col-span-2"
+                    style={{
+                      background: theme.surfaceMuted,
+                      borderColor: theme.border,
+                      color: theme.text,
+                    }}
+                  />
+                  <input
+                    type="text"
+                    value={syncConfig.filePath}
+                    onChange={(e) => {
+                      const next = { ...syncConfig, filePath: e.target.value };
+                      setSyncConfig(next);
+                      saveSyncConfig(next);
+                    }}
+                    placeholder="moyun-backup.json"
+                    className="rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                    style={{
+                      background: theme.surfaceMuted,
+                      borderColor: theme.border,
+                      color: theme.text,
+                    }}
+                  />
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                  <button
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      setStatusMessage('');
+                      const payload = await exportMetadataBackup();
+                      const res = await pushBackupToGitHubRepo(
+                        authSession.token,
+                        syncConfig.repo,
+                        syncConfig.filePath,
+                        JSON.stringify(payload, null, 2)
+                      );
+                      setSyncBusy(false);
+                      if (res.ok) {
+                        const next = { ...syncConfig, lastSyncedAt: Date.now() };
+                        setSyncConfig(next);
+                        saveSyncConfig(next);
+                        setStatusMessage(`已成功上传同步到私有仓库 ${syncConfig.repo}/${syncConfig.filePath}。`);
+                      } else {
+                        setStatusMessage(res.message);
+                      }
+                    }}
+                    className="flex items-center gap-1.5 rounded-xl px-4 py-2 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    style={{ background: theme.accent }}
+                  >
+                    {syncBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <CloudUpload className="h-4 w-4" />
+                    )}
+                    上传至私有仓库
+                  </button>
+
+                  <button
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      setStatusMessage('');
+                      const res = await pullBackupFromGitHubRepo(
+                        authSession.token,
+                        syncConfig.repo,
+                        syncConfig.filePath
+                      );
+                      if (!res.ok) {
+                        setSyncBusy(false);
+                        setStatusMessage(res.message);
+                        return;
+                      }
+                      try {
+                        const parsed = JSON.parse(res.content) as BackupPayload;
+                        const imported = await importMetadataBackup(parsed);
+                        await onDataChanged();
+                        await loadData();
+                        setStatusMessage(
+                          `已从私有仓库拉取并恢复 ${imported.restoredItems} 条进度/书签/笔记记录。`
+                        );
+                      } catch {
+                        setStatusMessage('云端备份文件 JSON 格式无效。');
+                      }
+                      setSyncBusy(false);
+                    }}
+                    className="flex items-center gap-1.5 rounded-xl border px-4 py-2 font-medium hover:opacity-80 disabled:opacity-50"
+                    style={{ borderColor: theme.border, background: theme.surfaceMuted }}
+                  >
+                    <CloudDownload className="h-4 w-4" />
+                    从私有仓库拉取恢复
+                  </button>
+
+                  {syncConfig.lastSyncedAt && (
+                    <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                      上次同步：{new Date(syncConfig.lastSyncedAt).toLocaleString('zh-CN')}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className="rounded-2xl border p-4"
+                style={{ borderColor: theme.border }}
+              >
+                <h3 className="text-sm font-semibold">本地 JSON 备份与恢复</h3>
                 <p className="mt-1 leading-relaxed" style={{ color: theme.textMuted }}>
                   备份包含所有书籍的阅读进度、书签、划线批注、每日阅读统计、净化规则与阅读器排版偏好设置（不含原始小说大文件，轻巧便携）。
                 </p>
