@@ -1,0 +1,1786 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark as BookmarkIcon,
+  BookmarkCheck,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Headphones,
+  List,
+  Maximize2,
+  Minimize2,
+  Moon,
+  NotebookPen,
+  Pause,
+  Play,
+  PlayCircle,
+  Search,
+  Settings2,
+  Share2,
+  Sun,
+  X,
+} from 'lucide-react';
+import type {
+  Book,
+  Bookmark,
+  Chapter,
+  Highlight,
+  HighlightColor,
+  ReaderThemeConfig,
+  ReadingSettings,
+  ReplacementRule,
+} from '../../types';
+import { FONT_OPTIONS, HIGHLIGHT_STYLES } from '../../constants/themes';
+import { convertChinese, ensureConverterLoaded, isConverterReady } from '../../utils/chineseConvert';
+import { applyReplacementRules } from '../../utils/replacement';
+import { generateId } from '../../utils/parsers';
+import {
+  deleteBookmark,
+  deleteHighlight,
+  getBookmarksByBook,
+  getHighlightsByBook,
+  recordReadingActivity,
+  saveBookmark,
+  saveHighlight,
+} from '../../utils/storage';
+import { ReaderDrawer } from './ReaderDrawer';
+import { ReaderSettingsPanel } from './ReaderSettingsPanel';
+import { SearchDrawer } from './SearchDrawer';
+import { TtsBar } from './TtsBar';
+import { QuoteCardModal } from './QuoteCardModal';
+
+interface ReaderViewProps {
+  book: Book;
+  chapters: Chapter[];
+  settings: ReadingSettings;
+  theme: ReaderThemeConfig;
+  replacementRules: ReplacementRule[];
+  onBack: () => void;
+  onUpdateBook: (book: Book) => Promise<void>;
+  onChangeSettings: (patch: Partial<ReadingSettings>) => void;
+  onToggleDarkMode: () => void;
+}
+
+interface SelectionMenuState {
+  text: string;
+  paragraphIndex: number;
+  x: number;
+  y: number;
+}
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  book,
+  chapters,
+  settings,
+  theme,
+  replacementRules,
+  onBack,
+  onUpdateBook,
+  onChangeSettings,
+  onToggleDarkMode,
+}) => {
+  const [chapterIndex, setChapterIndex] = useState(
+    Math.min(Math.max(0, book.currentChapterIndex), Math.max(0, chapters.length - 1))
+  );
+  const [chapterProgress, setChapterProgress] = useState(book.chapterProgress || 0);
+  const [showChrome, setShowChrome] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'toc' | 'bookmarks' | 'notes'>('toc');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchInitialQuery, setSearchInitialQuery] = useState('');
+  const [activeSearchKeyword, setActiveSearchKeyword] = useState('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [clockTime, setClockTime] = useState(() =>
+    new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  );
+
+  // Bookmarks & Highlights
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [highlights, setHighlights] = useState<Highlight[]>([]);
+  const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null);
+  const [noteDraft, setNoteDraft] = useState<{
+    text: string;
+    paragraphIndex: number;
+    color: HighlightColor;
+    note: string;
+  } | null>(null);
+
+  // Quote Share Card
+  const [quoteCard, setQuoteCard] = useState<{
+    quote: string;
+    chapterTitle: string;
+    note?: string;
+  } | null>(null);
+
+  // Paginated Mode state
+  const paginatedViewportRef = useRef<HTMLDivElement>(null);
+  const paginatedContentRef = useRef<HTMLDivElement>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [pageStep, setPageStep] = useState(0);
+  const pendingPageTargetRef = useRef<'start' | 'end' | number | null>(null);
+
+  // Scroll Mode ref
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const pendingScrollRatioRef = useRef<number | null>(book.chapterProgress || 0);
+  const pendingParagraphRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Auto-scroll state
+  const [autoScrollActive, setAutoScrollActive] = useState(false);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+
+  // TTS Audio Reader state
+  const [ttsOpen, setTtsOpen] = useState(false);
+  const [ttsPlaying, setTtsPlaying] = useState(false);
+  const [ttsPaused, setTtsPaused] = useState(false);
+  const [ttsParagraphIndex, setTtsParagraphIndex] = useState(0);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [stopAfterChapter, setStopAfterChapter] = useState(false);
+  const ttsSessionRef = useRef(0);
+
+  // Reading timer refs
+  const bookRef = useRef(book);
+  bookRef.current = book;
+  const chapterIndexRef = useRef(chapterIndex);
+  chapterIndexRef.current = chapterIndex;
+  const chapterProgressRef = useRef(chapterProgress);
+  chapterProgressRef.current = chapterProgress;
+  const readSecondsAccRef = useRef(0);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Clock update
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClockTime(
+        new Date().toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      );
+    }, 20000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Load bookmarks & highlights
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      getBookmarksByBook(book.id),
+      getHighlightsByBook(book.id),
+    ]).then(([bms, hls]) => {
+      if (!active) return;
+      setBookmarks(bms);
+      setHighlights(hls);
+    });
+    return () => {
+      active = false;
+    };
+  }, [book.id]);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Lazy-load OpenCC dictionary only when user enables S2T/T2S conversion
+  const [converterVersion, setConverterVersion] = useState(0);
+  useEffect(() => {
+    if (settings.conversion === 'none' || isConverterReady(settings.conversion)) return;
+    let active = true;
+    ensureConverterLoaded(settings.conversion).then(() => {
+      if (active) setConverterVersion((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [settings.conversion]);
+
+  // Current chapter + processed text (purification rules + S2T/T2S conversion)
+  const currentChapter = chapters[chapterIndex] || chapters[0];
+
+  const processedTitle = useMemo(() => {
+    if (!currentChapter) return '';
+    const purified = applyReplacementRules(
+      currentChapter.title,
+      replacementRules,
+      book.id
+    );
+    return convertChinese(purified, settings.conversion);
+  }, [currentChapter, replacementRules, book.id, settings.conversion, converterVersion]);
+
+  const processedParagraphs = useMemo(() => {
+    if (!currentChapter) return [];
+    return currentChapter.paragraphs
+      .map((p) => {
+        const purified = applyReplacementRules(p, replacementRules, book.id);
+        return convertChinese(purified, settings.conversion).trim();
+      })
+      .filter((p) => p.length > 0);
+  }, [currentChapter, replacementRules, book.id, settings.conversion, converterVersion]);
+
+  const chapterHighlights = useMemo(
+    () => highlights.filter((h) => h.chapterIndex === chapterIndex),
+    [highlights, chapterIndex]
+  );
+
+  // Calculate overall progress %
+  const computeOverallProgress = useCallback(
+    (chIdx: number, chRatio: number) => {
+      if (chapters.length === 0) return 0;
+      const total = book.totalChars || chapters.reduce((s, c) => s + c.charCount, 0);
+      if (total <= 0) {
+        return Math.min(100, ((chIdx + chRatio) / chapters.length) * 100);
+      }
+      let beforeChars = 0;
+      for (let i = 0; i < chIdx && i < chapters.length; i++) {
+        beforeChars += chapters[i].charCount;
+      }
+      const curChars = chapters[chIdx]?.charCount || 0;
+      return Math.min(100, ((beforeChars + curChars * chRatio) / total) * 100);
+    },
+    [chapters, book.totalChars]
+  );
+
+  const overallProgress = useMemo(
+    () => computeOverallProgress(chapterIndex, chapterProgress),
+    [computeOverallProgress, chapterIndex, chapterProgress]
+  );
+
+  // Save reading progress to IndexedDB (debounced)
+  const persistProgress = useCallback(
+    async (chIdx: number, chRatio: number, addedSecs = 0) => {
+      const latest = bookRef.current;
+      const overall = computeOverallProgress(chIdx, chRatio);
+      const isAtEnd =
+        chIdx >= chapters.length - 1 && (chRatio >= 0.92 || chapters.length === 1);
+      const updated: Book = {
+        ...latest,
+        currentChapterIndex: chIdx,
+        chapterProgress: Number(chRatio.toFixed(4)),
+        overallProgress: Number(overall.toFixed(2)),
+        lastReadAt: Date.now(),
+        readSeconds: latest.readSeconds + addedSecs,
+        finished: latest.finished || isAtEnd,
+      };
+      bookRef.current = updated;
+      await onUpdateBook(updated);
+    },
+    [chapters.length, computeOverallProgress, onUpdateBook]
+  );
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void persistProgress(chapterIndex, chapterProgress, 0);
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [chapterIndex, chapterProgress, persistProgress]);
+
+  // Active reading timer (ticks every 1s while visible, flushes every 15s & on unmount)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        readSecondsAccRef.current += 1;
+        if (readSecondsAccRef.current >= 15) {
+          const delta = readSecondsAccRef.current;
+          readSecondsAccRef.current = 0;
+          void recordReadingActivity(bookRef.current.id, delta, 0);
+          void persistProgress(
+            chapterIndexRef.current,
+            chapterProgressRef.current,
+            delta
+          );
+        }
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+      const rem = readSecondsAccRef.current;
+      readSecondsAccRef.current = 0;
+      if (rem > 0) {
+        void recordReadingActivity(bookRef.current.id, rem, 0);
+      }
+      void persistProgress(
+        chapterIndexRef.current,
+        chapterProgressRef.current,
+        rem
+      );
+    };
+  }, [persistProgress]);
+
+  // Chapter navigation
+  const goToChapter = useCallback(
+    (
+      nextIndex: number,
+      opts?: { ratio?: number; paragraphIndex?: number; pageTarget?: 'start' | 'end' }
+    ) => {
+      const clamped = Math.min(Math.max(0, nextIndex), chapters.length - 1);
+      setSelectionMenu(null);
+      setChapterIndex(clamped);
+      const ratio = opts?.ratio ?? (opts?.pageTarget === 'end' ? 0.99 : 0);
+      setChapterProgress(ratio);
+      pendingScrollRatioRef.current = opts?.paragraphIndex != null ? null : ratio;
+      pendingParagraphRef.current = opts?.paragraphIndex ?? null;
+      pendingPageTargetRef.current = opts?.pageTarget ?? 'start';
+      setTtsParagraphIndex(opts?.paragraphIndex ?? 0);
+    },
+    [chapters.length]
+  );
+
+  // Restore scroll position or jump to paragraph in Scroll Mode
+  useEffect(() => {
+    if (settings.readingMode !== 'scroll') return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const raf = requestAnimationFrame(() => {
+      if (pendingParagraphRef.current !== null) {
+        const targetEl = container.querySelector(
+          `[data-para-index="${pendingParagraphRef.current}"]`
+        ) as HTMLElement | null;
+        if (targetEl) {
+          targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+        pendingParagraphRef.current = null;
+        pendingScrollRatioRef.current = null;
+      } else if (pendingScrollRatioRef.current !== null) {
+        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+        container.scrollTop = Math.round(maxScroll * pendingScrollRatioRef.current);
+        pendingScrollRatioRef.current = null;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [chapterIndex, settings.readingMode, processedParagraphs.length]);
+
+  // Handle scroll progress tracking
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 0) {
+      setChapterProgress(1);
+    } else {
+      setChapterProgress(Math.min(1, Math.max(0, el.scrollTop / maxScroll)));
+    }
+  }, []);
+
+  // Paginated Mode measurement & recalculation
+  const recalculatePagination = useCallback(() => {
+    if (settings.readingMode !== 'paginated') return;
+    const vp = paginatedViewportRef.current;
+    const content = paginatedContentRef.current;
+    if (!vp || !content) return;
+
+    const vpWidth = vp.clientWidth;
+    if (vpWidth <= 0) return;
+
+    const gap = 48;
+    const step = vpWidth + gap;
+    const scrollW = content.scrollWidth;
+    const pages = Math.max(1, Math.round((scrollW + gap) / step));
+
+    setPageStep(step);
+    setTotalPages(pages);
+
+    setPageIndex((prev) => {
+      let target = prev;
+      if (pendingParagraphRef.current !== null) {
+        const paraEl = content.querySelector(
+          `[data-para-index="${pendingParagraphRef.current}"]`
+        ) as HTMLElement | null;
+        if (paraEl) {
+          target = Math.min(pages - 1, Math.max(0, Math.floor(paraEl.offsetLeft / step)));
+        }
+        pendingParagraphRef.current = null;
+        pendingPageTargetRef.current = null;
+      } else if (pendingPageTargetRef.current === 'start') {
+        target = 0;
+      } else if (pendingPageTargetRef.current === 'end') {
+        target = pages - 1;
+      } else if (typeof pendingPageTargetRef.current === 'number') {
+        target = Math.min(pages - 1, Math.max(0, pendingPageTargetRef.current));
+      } else {
+        target = Math.min(pages - 1, Math.max(0, prev));
+      }
+      pendingPageTargetRef.current = null;
+      setChapterProgress(pages <= 1 ? 1 : target / (pages - 1));
+      return target;
+    });
+  }, [settings.readingMode]);
+
+  useEffect(() => {
+    if (settings.readingMode !== 'paginated') return;
+    const raf = requestAnimationFrame(recalculatePagination);
+    const vp = paginatedViewportRef.current;
+    if (!vp) return () => cancelAnimationFrame(raf);
+
+    const ro = new ResizeObserver(() => recalculatePagination());
+    ro.observe(vp);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [
+    settings.readingMode,
+    settings.fontSize,
+    settings.lineHeight,
+    settings.paragraphSpacing,
+    settings.fontFamily,
+    settings.columnMode,
+    settings.maxWidth,
+    settings.indentParagraph,
+    chapterIndex,
+    processedParagraphs,
+    recalculatePagination,
+  ]);
+
+  const turnNextPage = useCallback(() => {
+    if (settings.readingMode === 'paginated') {
+      if (pageIndex < totalPages - 1) {
+        const next = pageIndex + 1;
+        setPageIndex(next);
+        setChapterProgress(totalPages <= 1 ? 1 : next / (totalPages - 1));
+      } else if (chapterIndex < chapters.length - 1) {
+        goToChapter(chapterIndex + 1, { pageTarget: 'start' });
+      } else {
+        showToast('已经是最后一页了');
+      }
+    } else {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) {
+        if (chapterIndex < chapters.length - 1) {
+          goToChapter(chapterIndex + 1, { ratio: 0 });
+        } else {
+          showToast('已经是最后一章了');
+        }
+      } else {
+        el.scrollBy({ top: el.clientHeight * 0.86, behavior: 'smooth' });
+      }
+    }
+  }, [
+    settings.readingMode,
+    pageIndex,
+    totalPages,
+    chapterIndex,
+    chapters.length,
+    goToChapter,
+    showToast,
+  ]);
+
+  const turnPrevPage = useCallback(() => {
+    if (settings.readingMode === 'paginated') {
+      if (pageIndex > 0) {
+        const prev = pageIndex - 1;
+        setPageIndex(prev);
+        setChapterProgress(totalPages <= 1 ? 1 : prev / (totalPages - 1));
+      } else if (chapterIndex > 0) {
+        goToChapter(chapterIndex - 1, { pageTarget: 'end' });
+      } else {
+        showToast('已经是第一页了');
+      }
+    } else {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      if (el.scrollTop <= 16) {
+        if (chapterIndex > 0) {
+          goToChapter(chapterIndex - 1, { ratio: 0.98 });
+        } else {
+          showToast('已经是第一章了');
+        }
+      } else {
+        el.scrollBy({ top: -el.clientHeight * 0.86, behavior: 'smooth' });
+      }
+    }
+  }, [
+    settings.readingMode,
+    pageIndex,
+    totalPages,
+    chapterIndex,
+    goToChapter,
+    showToast,
+  ]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape') {
+        setDrawerOpen(false);
+        setSettingsOpen(false);
+        setSearchOpen(false);
+        setSelectionMenu(null);
+        setShowChrome(false);
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault();
+        turnNextPage();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        turnPrevPage();
+      } else if (e.key === ' ') {
+        if (autoScrollActive) {
+          e.preventDefault();
+          setAutoScrollPaused((p) => !p);
+        } else if (settings.readingMode === 'paginated') {
+          e.preventDefault();
+          turnNextPage();
+        }
+      } else if (e.key.toLowerCase() === 'm') {
+        setShowChrome((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [turnNextPage, turnPrevPage, autoScrollActive, settings.readingMode]);
+
+  // Auto-scroll loop (Scroll mode)
+  useEffect(() => {
+    if (!autoScrollActive || autoScrollPaused) return;
+    if (settings.readingMode !== 'scroll') {
+      onChangeSettings({ readingMode: 'scroll' });
+      return;
+    }
+
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(50, now - lastTime) / 1000;
+      lastTime = now;
+      const el = scrollContainerRef.current;
+      if (el) {
+        const pxPerSec = 18 + settings.autoScrollSpeed * 14;
+        el.scrollTop += pxPerSec * dt;
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
+          if (chapterIndexRef.current < chapters.length - 1) {
+            goToChapter(chapterIndexRef.current + 1, { ratio: 0 });
+          } else {
+            setAutoScrollActive(false);
+            showToast('已自动滚动至全书末尾');
+            return;
+          }
+        }
+      }
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    autoScrollActive,
+    autoScrollPaused,
+    settings.readingMode,
+    settings.autoScrollSpeed,
+    chapters.length,
+    goToChapter,
+    onChangeSettings,
+    showToast,
+  ]);
+
+  /* ---------------- TTS Speech Synthesis Engine ---------------- */
+
+  const stopTts = useCallback(() => {
+    ttsSessionRef.current += 1;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setTtsPlaying(false);
+    setTtsPaused(false);
+  }, []);
+
+  const speakParagraphAt = useCallback(
+    (paraIdx: number, chIdx: number) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const targetChapter = chapters[chIdx];
+      if (!targetChapter) {
+        stopTts();
+        return;
+      }
+      const paras = targetChapter.paragraphs
+        .map((p) =>
+          convertChinese(
+            applyReplacementRules(p, replacementRules, book.id),
+            settings.conversion
+          ).trim()
+        )
+        .filter(Boolean);
+
+      if (paraIdx >= paras.length) {
+        if (stopAfterChapter || chIdx >= chapters.length - 1) {
+          stopTts();
+          showToast('本章语音朗读已结束');
+          return;
+        }
+        // Advance to next chapter seamlessly
+        goToChapter(chIdx + 1, { ratio: 0, pageTarget: 'start' });
+        setTimeout(() => speakParagraphAt(0, chIdx + 1), 220);
+        return;
+      }
+
+      const session = ++ttsSessionRef.current;
+      window.speechSynthesis.cancel();
+
+      const textToSpeak =
+        paraIdx === 0
+          ? `${convertChinese(targetChapter.title, settings.conversion)}。${paras[paraIdx]}`
+          : paras[paraIdx];
+
+      const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      utterance.rate = settings.ttsRate;
+      utterance.pitch = settings.ttsPitch;
+      utterance.lang = 'zh-CN';
+
+      const voices = window.speechSynthesis.getVoices();
+      if (settings.ttsVoiceURI) {
+        const chosen = voices.find((v) => v.voiceURI === settings.ttsVoiceURI);
+        if (chosen) utterance.voice = chosen;
+      } else {
+        const zhVoice = voices.find((v) =>
+          v.lang.toLowerCase().startsWith('zh')
+        );
+        if (zhVoice) utterance.voice = zhVoice;
+      }
+
+      setTtsParagraphIndex(paraIdx);
+      setTtsPlaying(true);
+      setTtsPaused(false);
+
+      // Scroll spoken paragraph into view
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current?.querySelector(
+          `[data-para-index="${paraIdx}"]`
+        );
+        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
+
+      utterance.onend = () => {
+        if (ttsSessionRef.current !== session) return;
+        speakParagraphAt(paraIdx + 1, chIdx);
+      };
+      utterance.onerror = (ev) => {
+        if (ev.error === 'interrupted' || ev.error === 'canceled') return;
+        if (ttsSessionRef.current === session) {
+          setTtsPlaying(false);
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+    },
+    [
+      chapters,
+      replacementRules,
+      book.id,
+      settings.conversion,
+      settings.ttsRate,
+      settings.ttsPitch,
+      settings.ttsVoiceURI,
+      stopAfterChapter,
+      stopTts,
+      goToChapter,
+      showToast,
+    ]
+  );
+
+  // Stop TTS on unmount
+  useEffect(() => () => stopTts(), [stopTts]);
+
+  // TTS Sleep timer countdown
+  useEffect(() => {
+    if (sleepRemainingSec === null || !ttsPlaying || ttsPaused) return;
+    const t = setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          stopTts();
+          showToast('定时时间到，已停止听书');
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [sleepRemainingSec, ttsPlaying, ttsPaused, stopTts, showToast]);
+
+  /* ---------------- Bookmarks & Text Selection ---------------- */
+
+  const currentChapterBookmark = useMemo(
+    () =>
+      bookmarks.find(
+        (b) =>
+          b.chapterIndex === chapterIndex &&
+          Math.abs(b.chapterProgress - chapterProgress) < 0.12
+      ),
+    [bookmarks, chapterIndex, chapterProgress]
+  );
+
+  const handleToggleBookmark = async () => {
+    if (currentChapterBookmark) {
+      await deleteBookmark(currentChapterBookmark.id);
+      setBookmarks((prev) =>
+        prev.filter((b) => b.id !== currentChapterBookmark.id)
+      );
+      showToast('已移除当前书签');
+      return;
+    }
+    const excerptParaIdx = Math.min(
+      processedParagraphs.length - 1,
+      Math.floor(processedParagraphs.length * chapterProgress)
+    );
+    const bm: Bookmark = {
+      id: generateId('bm'),
+      bookId: book.id,
+      chapterIndex,
+      chapterTitle: processedTitle,
+      chapterProgress,
+      excerpt: (processedParagraphs[excerptParaIdx] || processedTitle).slice(
+        0,
+        90
+      ),
+      createdAt: Date.now(),
+    };
+    await saveBookmark(bm);
+    setBookmarks((prev) => [bm, ...prev]);
+    showToast('已添加书签');
+  };
+
+  const handleTextSelection = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      setSelectionMenu(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 2) {
+      setSelectionMenu(null);
+      return;
+    }
+
+    const anchorEl =
+      sel.anchorNode instanceof HTMLElement
+        ? sel.anchorNode
+        : sel.anchorNode?.parentElement;
+    const paraEl = anchorEl?.closest('[data-para-index]') as HTMLElement | null;
+    if (!paraEl) {
+      setSelectionMenu(null);
+      return;
+    }
+
+    const paragraphIndex = Number(paraEl.dataset.paraIndex || '0');
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    const x = Math.min(
+      window.innerWidth - 170,
+      Math.max(170, rect.left + rect.width / 2)
+    );
+    const y = Math.max(70, rect.top - 12);
+
+    setSelectionMenu({ text, paragraphIndex, x, y });
+  }, []);
+
+  const createHighlight = async (
+    text: string,
+    paragraphIndex: number,
+    color: HighlightColor,
+    note?: string
+  ) => {
+    const hl: Highlight = {
+      id: generateId('hl'),
+      bookId: book.id,
+      chapterIndex,
+      chapterTitle: processedTitle,
+      paragraphIndex,
+      text,
+      color,
+      note: note?.trim() || undefined,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await saveHighlight(hl);
+    setHighlights((prev) => [...prev, hl]);
+    window.getSelection()?.removeAllRanges();
+    setSelectionMenu(null);
+    showToast(note ? '已保存划线与想法' : '已添加划线高亮');
+  };
+
+  /* ---------------- Paragraph Content Renderer ---------------- */
+
+  const renderParagraphContent = (para: string, pIdx: number) => {
+    const paraHighlights = chapterHighlights.filter(
+      (h) => h.paragraphIndex === pIdx
+    );
+
+    // Combine highlights and optional active search keyword cleanly
+    type Segment = {
+      text: string;
+      highlight?: Highlight;
+      isSearch?: boolean;
+    };
+    let segments: Segment[] = [{ text: para }];
+
+    for (const hl of paraHighlights) {
+      const next: Segment[] = [];
+      for (const seg of segments) {
+        if (seg.highlight || !hl.text) {
+          next.push(seg);
+          continue;
+        }
+        const pos = seg.text.indexOf(hl.text);
+        if (pos === -1) {
+          next.push(seg);
+        } else {
+          if (pos > 0) next.push({ text: seg.text.slice(0, pos) });
+          next.push({
+            text: seg.text.slice(pos, pos + hl.text.length),
+            highlight: hl,
+          });
+          if (pos + hl.text.length < seg.text.length) {
+            next.push({ text: seg.text.slice(pos + hl.text.length) });
+          }
+        }
+      }
+      segments = next;
+    }
+
+    if (activeSearchKeyword.trim()) {
+      const kw = activeSearchKeyword.trim();
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`(${escaped})`, 'gi');
+      const next: Segment[] = [];
+      for (const seg of segments) {
+        if (seg.highlight) {
+          next.push(seg);
+          continue;
+        }
+        const parts = seg.text.split(re);
+        for (const pt of parts) {
+          if (!pt) continue;
+          next.push({
+            text: pt,
+            isSearch: pt.toLowerCase() === kw.toLowerCase(),
+          });
+        }
+      }
+      segments = next;
+    }
+
+    return segments.map((seg, i) => {
+      if (seg.highlight) {
+        const hs = HIGHLIGHT_STYLES[seg.highlight.color];
+        return (
+          <mark
+            key={i}
+            onClick={(e) => {
+              e.stopPropagation();
+              setDrawerTab('notes');
+              setDrawerOpen(true);
+            }}
+            title={seg.highlight.note ? `想法：${seg.highlight.note}` : '点击查看划线笔记'}
+            className="cursor-pointer rounded-xs px-0.5 transition hover:opacity-80"
+            style={{
+              background: theme.isDark ? hs.bgDark : hs.bgLight,
+              color: 'inherit',
+              borderBottom: `2px solid ${hs.border}`,
+            }}
+          >
+            {seg.text}
+            {seg.highlight.note && (
+              <span
+                className="ml-0.5 inline-block align-super text-[10px]"
+                style={{ color: hs.border }}
+              >
+                💬
+              </span>
+            )}
+          </mark>
+        );
+      }
+      if (seg.isSearch) {
+        return (
+          <mark
+            key={i}
+            className="rounded px-0.5 font-semibold"
+            style={{
+              background: theme.accent,
+              color: '#fff',
+            }}
+          >
+            {seg.text}
+          </mark>
+        );
+      }
+      return <React.Fragment key={i}>{seg.text}</React.Fragment>;
+    });
+  };
+
+  /* ---------------- Tap Zone Interaction ---------------- */
+
+  const handleSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+    if (selectionMenu) {
+      setSelectionMenu(null);
+      return;
+    }
+    const target = e.target as HTMLElement;
+    if (target.closest('button, a, input, textarea, select, mark')) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+
+    if (settings.readingMode === 'paginated') {
+      if (relX < 0.28) {
+        turnPrevPage();
+      } else if (relX > 0.72) {
+        turnNextPage();
+      } else {
+        setShowChrome((v) => !v);
+      }
+    } else {
+      setShowChrome((v) => !v);
+    }
+  };
+
+  const activeFontStack =
+    FONT_OPTIONS.find((f) => f.id === settings.fontFamily)?.stack ||
+    FONT_OPTIONS[0].stack;
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      showToast('当前环境不支持全屏切换');
+    }
+  };
+
+  const chapterBodyStyle: React.CSSProperties = {
+    fontFamily: activeFontStack,
+    fontSize: `${settings.fontSize}px`,
+    fontWeight: settings.fontWeight,
+    lineHeight: settings.lineHeight,
+  };
+
+  return (
+    <div
+      className="relative flex h-screen w-screen flex-col overflow-hidden transition-colors duration-300 select-text"
+      style={{ background: theme.bg, color: theme.text }}
+    >
+      {/* Eye-care Brightness Dimmer Overlay */}
+      {settings.brightness < 100 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-50 bg-black transition-opacity"
+          style={{ opacity: ((100 - settings.brightness) / 100) * 0.75 }}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="animate-fade-up pointer-events-none fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-full bg-black/75 px-4 py-1.5 text-xs text-white shadow-lg backdrop-blur-sm">
+          {toast}
+        </div>
+      )}
+
+      {/* Top Toolbar (Auto-hide) */}
+      <header
+        className={`fixed inset-x-0 top-0 z-30 border-b backdrop-blur-md transition-transform duration-250 ${
+          showChrome ? 'translate-y-0' : '-translate-y-full'
+        }`}
+        style={{
+          background: `${theme.surface}eb`,
+          borderColor: theme.border,
+        }}
+      >
+        <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-2 px-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              onClick={onBack}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition hover:opacity-75"
+              style={{ background: theme.surfaceMuted }}
+              title="返回书架"
+            >
+              <ArrowLeft className="h-4.5 w-4.5" />
+            </button>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold sm:text-sm">
+                {book.title}
+              </p>
+              <p
+                className="truncate text-[11px]"
+                style={{ color: theme.textMuted }}
+              >
+                {processedTitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              onClick={() => {
+                setSearchInitialQuery('');
+                setSearchOpen(true);
+              }}
+              className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:opacity-75"
+              title="全书搜索 (Ctrl+F)"
+            >
+              <Search className="h-4.5 w-4.5" />
+            </button>
+            <button
+              onClick={handleToggleBookmark}
+              className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:opacity-75"
+              style={{
+                color: currentChapterBookmark ? theme.accent : theme.text,
+              }}
+              title={currentChapterBookmark ? '移除书签' : '添加书签'}
+            >
+              {currentChapterBookmark ? (
+                <BookmarkCheck className="h-4.5 w-4.5" />
+              ) : (
+                <BookmarkIcon className="h-4.5 w-4.5" />
+              )}
+            </button>
+            <button
+              onClick={onToggleDarkMode}
+              className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:opacity-75"
+              title={theme.isDark ? '切换日间护眼' : '切换夜间模式'}
+            >
+              {theme.isDark ? (
+                <Sun className="h-4.5 w-4.5" />
+              ) : (
+                <Moon className="h-4.5 w-4.5" />
+              )}
+            </button>
+            <button
+              onClick={toggleFullscreen}
+              className="hidden h-9 w-9 items-center justify-center rounded-xl transition hover:opacity-75 sm:flex"
+              title={isFullscreen ? '退出全屏' : '沉浸全屏'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4.5 w-4.5" />
+              ) : (
+                <Maximize2 className="h-4.5 w-4.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Reading Area */}
+      {settings.readingMode === 'scroll' ? (
+        <main
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          onClick={handleSurfaceClick}
+          onMouseUp={handleTextSelection}
+          onTouchEnd={handleTextSelection}
+          className="reader-content flex-1 overflow-y-auto px-5 pt-18 pb-28 sm:px-10"
+        >
+          <article
+            className="mx-auto w-full transition-all"
+            style={{ maxWidth: `${settings.maxWidth}px` }}
+          >
+            {/* Chapter Title */}
+            <header className="mb-8 border-b pb-5" style={{ borderColor: theme.border }}>
+              <p
+                className="mb-1.5 text-xs tracking-wider"
+                style={{ color: theme.textMuted }}
+              >
+                {book.title} · 第 {chapterIndex + 1} / {chapters.length} 章
+              </p>
+              <h1
+                className="text-xl leading-snug font-bold sm:text-2xl"
+                style={{ fontFamily: activeFontStack }}
+              >
+                {processedTitle}
+              </h1>
+            </header>
+
+            {/* Chapter Body */}
+            <div
+              style={{
+                ...chapterBodyStyle,
+                columnCount:
+                  settings.columnMode === 'double' && window.innerWidth >= 960
+                    ? 2
+                    : 1,
+                columnGap: '48px',
+              }}
+            >
+              {processedParagraphs.map((para, pIdx) => {
+                const isTtsCurrent = ttsPlaying && ttsParagraphIndex === pIdx;
+                return (
+                  <p
+                    key={pIdx}
+                    data-para-index={pIdx}
+                    className="rounded-md px-1 py-0.5 transition-colors"
+                    style={{
+                      marginBottom: `${settings.paragraphSpacing}px`,
+                      textIndent: settings.indentParagraph ? '2em' : '0',
+                      background: isTtsCurrent ? theme.accentSoft : 'transparent',
+                    }}
+                  >
+                    {renderParagraphContent(para, pIdx)}
+                  </p>
+                );
+              })}
+            </div>
+
+            {/* Chapter Footer Navigation */}
+            <nav
+              className="mt-12 flex items-center justify-between gap-3 border-t pt-6 pb-8"
+              style={{ borderColor: theme.border }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                disabled={chapterIndex === 0}
+                onClick={() => goToChapter(chapterIndex - 1, { ratio: 0 })}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-3 text-xs font-medium transition hover:opacity-80 disabled:opacity-35"
+                style={{
+                  borderColor: theme.border,
+                  background: theme.surface,
+                }}
+              >
+                <ChevronLeft className="h-4 w-4" />
+                上一章
+              </button>
+
+              <button
+                onClick={() => {
+                  setDrawerTab('toc');
+                  setDrawerOpen(true);
+                }}
+                className="rounded-xl border px-4 py-3 text-xs font-medium transition hover:opacity-80"
+                style={{
+                  borderColor: theme.border,
+                  background: theme.surface,
+                }}
+              >
+                目录
+              </button>
+
+              <button
+                disabled={chapterIndex >= chapters.length - 1}
+                onClick={() => goToChapter(chapterIndex + 1, { ratio: 0 })}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl py-3 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-35"
+                style={{ background: theme.accent }}
+              >
+                下一章
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </nav>
+          </article>
+        </main>
+      ) : (
+        /* Paginated Horizontal Mode (左右分页) */
+        <main
+          onClick={handleSurfaceClick}
+          onMouseUp={handleTextSelection}
+          onTouchStart={(e) => {
+            touchStartRef.current = {
+              x: e.touches[0].clientX,
+              y: e.touches[0].clientY,
+            };
+          }}
+          onTouchEnd={(e) => {
+            if (!touchStartRef.current) return;
+            const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+            const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+            touchStartRef.current = null;
+            if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              if (dx < 0) turnNextPage();
+              else turnPrevPage();
+            } else {
+              handleTextSelection();
+            }
+          }}
+          className="reader-content relative flex flex-1 items-center justify-center overflow-hidden px-5 pt-16 pb-11 sm:px-10"
+        >
+          {/* Subtle desktop side navigation arrows */}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              turnPrevPage();
+            }}
+            className="hidden h-12 w-9 shrink-0 items-center justify-center rounded-xl opacity-25 transition hover:opacity-85 lg:flex"
+            style={{ color: theme.text }}
+            title="上一页 (←)"
+          >
+            <ChevronLeft className="h-6 w-6" />
+          </button>
+
+          <div
+            ref={paginatedViewportRef}
+            className="relative h-full w-full overflow-hidden"
+            style={{
+              maxWidth:
+                settings.columnMode === 'double'
+                  ? `${Math.min(1240, settings.maxWidth + 320)}px`
+                  : `${settings.maxWidth}px`,
+            }}
+          >
+            <div
+              ref={paginatedContentRef}
+              className="h-full"
+              style={{
+                ...chapterBodyStyle,
+                columnWidth:
+                  settings.columnMode === 'double' &&
+                  (paginatedViewportRef.current?.clientWidth || 0) >= 820
+                    ? `${Math.floor(
+                        ((paginatedViewportRef.current?.clientWidth || 860) - 48) / 2
+                      )}px`
+                    : `${paginatedViewportRef.current?.clientWidth || 720}px`,
+                columnGap: '48px',
+                columnFill: 'auto',
+                transform: `translateX(-${pageIndex * pageStep}px)`,
+                transition: settings.pageAnimation
+                  ? 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)'
+                  : 'none',
+              }}
+            >
+              <h1
+                className="mb-6 text-xl leading-snug font-bold sm:text-2xl"
+                style={{ fontFamily: activeFontStack, breakAfter: 'avoid' }}
+              >
+                {processedTitle}
+              </h1>
+              {processedParagraphs.map((para, pIdx) => {
+                const isTtsCurrent = ttsPlaying && ttsParagraphIndex === pIdx;
+                return (
+                  <p
+                    key={pIdx}
+                    data-para-index={pIdx}
+                    className="rounded-md px-0.5"
+                    style={{
+                      marginBottom: `${settings.paragraphSpacing}px`,
+                      textIndent: settings.indentParagraph ? '2em' : '0',
+                      background: isTtsCurrent ? theme.accentSoft : 'transparent',
+                    }}
+                  >
+                    {renderParagraphContent(para, pIdx)}
+                  </p>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              turnNextPage();
+            }}
+            className="hidden h-12 w-9 shrink-0 items-center justify-center rounded-xl opacity-25 transition hover:opacity-85 lg:flex"
+            style={{ color: theme.text }}
+            title="下一页 (→)"
+          >
+            <ChevronRight className="h-6 w-6" />
+          </button>
+        </main>
+      )}
+
+      {/* Persistent Minimal Status Bar */}
+      {settings.showStatusBar && (
+        <footer
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-10 flex h-8 items-center justify-between px-4 text-[11px] sm:px-8"
+          style={{ color: theme.textMuted }}
+        >
+          <span className="max-w-[55%] truncate">{processedTitle}</span>
+          <div className="flex items-center gap-3">
+            {settings.readingMode === 'paginated' && (
+              <span>
+                第 {pageIndex + 1} / {totalPages} 页
+              </span>
+            )}
+            <span>{overallProgress.toFixed(1)}%</span>
+            <span>{clockTime}</span>
+          </div>
+        </footer>
+      )}
+
+      {/* Floating Auto-Scroll Mini Controller */}
+      {autoScrollActive && (
+        <div
+          className="animate-fade-up fixed right-4 bottom-16 z-40 flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs shadow-xl backdrop-blur-md"
+          style={{
+            background: `${theme.surface}f2`,
+            borderColor: theme.border,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => setAutoScrollPaused((p) => !p)}
+            className="flex h-7 w-7 items-center justify-center rounded-full text-white"
+            style={{ background: theme.accent }}
+            title="暂停/继续 (Space)"
+          >
+            {autoScrollPaused ? (
+              <Play className="ml-0.5 h-3.5 w-3.5" />
+            ) : (
+              <Pause className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <span style={{ color: theme.textMuted }}>自动滚屏</span>
+          <input
+            type="range"
+            min={1}
+            max={10}
+            value={settings.autoScrollSpeed}
+            onChange={(e) =>
+              onChangeSettings({ autoScrollSpeed: Number(e.target.value) })
+            }
+            className="w-20 accent-amber-700"
+          />
+          <span className="w-5 text-center font-semibold">
+            {settings.autoScrollSpeed}
+          </span>
+          <button
+            onClick={() => setAutoScrollActive(false)}
+            className="rounded-full p-1 hover:opacity-75"
+            style={{ color: theme.textMuted }}
+            title="退出自动滚屏"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Floating Text Selection Toolbar (WeRead style) */}
+      {selectionMenu && (
+        <div
+          className="animate-fade-up fixed z-50 -translate-x-1/2 -translate-y-full rounded-2xl border px-2.5 py-2 shadow-2xl backdrop-blur-md"
+          style={{
+            left: `${selectionMenu.x}px`,
+            top: `${selectionMenu.y}px`,
+            background: `${theme.surface}f5`,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-1.5">
+            {/* Highlight colors */}
+            {(Object.keys(HIGHLIGHT_STYLES) as HighlightColor[]).map((color) => (
+              <button
+                key={color}
+                title={`高亮（${HIGHLIGHT_STYLES[color].label}）`}
+                onClick={() =>
+                  void createHighlight(
+                    selectionMenu.text,
+                    selectionMenu.paragraphIndex,
+                    color
+                  )
+                }
+                className="h-6 w-6 rounded-full border-2 border-white/60 transition hover:scale-115"
+                style={{ background: HIGHLIGHT_STYLES[color].dot }}
+              />
+            ))}
+
+            <div className="mx-1 h-4 w-[1px]" style={{ background: theme.border }} />
+
+            <button
+              onClick={() => {
+                setNoteDraft({
+                  text: selectionMenu.text,
+                  paragraphIndex: selectionMenu.paragraphIndex,
+                  color: 'amber',
+                  note: '',
+                });
+                setSelectionMenu(null);
+              }}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:opacity-75"
+            >
+              <NotebookPen className="h-3.5 w-3.5" style={{ color: theme.accent }} />
+              <span>想法</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setQuoteCard({
+                  quote: selectionMenu.text,
+                  chapterTitle: processedTitle,
+                });
+                setSelectionMenu(null);
+              }}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:opacity-75"
+            >
+              <Share2 className="h-3.5 w-3.5" style={{ color: theme.accent }} />
+              <span>金句卡</span>
+            </button>
+
+            <button
+              onClick={() => {
+                void navigator.clipboard?.writeText(selectionMenu.text);
+                showToast('已复制选中文字');
+                setSelectionMenu(null);
+              }}
+              className="rounded-lg p-1.5 hover:opacity-75"
+              title="复制"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              onClick={() => {
+                setSearchInitialQuery(selectionMenu.text.slice(0, 24));
+                setSearchOpen(true);
+                setSelectionMenu(null);
+              }}
+              className="rounded-lg p-1.5 hover:opacity-75"
+              title="全书搜索此词"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Write Note Modal */}
+      {noteDraft && (
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setNoteDraft(null)}
+        >
+          <div
+            className="animate-fade-up w-full max-w-md rounded-2xl border p-5 shadow-2xl"
+            style={{
+              background: theme.surface,
+              borderColor: theme.border,
+              color: theme.text,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-semibold">写想法与批注</h3>
+            <blockquote
+              className="mt-3 line-clamp-4 border-l-3 pl-3 text-xs leading-relaxed"
+              style={{
+                borderColor: HIGHLIGHT_STYLES[noteDraft.color].border,
+                color: theme.textMuted,
+              }}
+            >
+              {noteDraft.text}
+            </blockquote>
+
+            <div className="mt-3 flex items-center gap-2">
+              <span className="text-xs" style={{ color: theme.textMuted }}>
+                划线颜色：
+              </span>
+              {(Object.keys(HIGHLIGHT_STYLES) as HighlightColor[]).map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setNoteDraft({ ...noteDraft, color: c })}
+                  className="h-5 w-5 rounded-full transition"
+                  style={{
+                    background: HIGHLIGHT_STYLES[c].dot,
+                    boxShadow:
+                      noteDraft.color === c ? `0 0 0 2px ${theme.surface}, 0 0 0 4px ${HIGHLIGHT_STYLES[c].dot}` : 'none',
+                  }}
+                />
+              ))}
+            </div>
+
+            <textarea
+              autoFocus
+              rows={3}
+              value={noteDraft.note}
+              onChange={(e) => setNoteDraft({ ...noteDraft, note: e.target.value })}
+              placeholder="记录此刻的想法、感悟或伏笔线索..."
+              className="mt-3 w-full rounded-xl border p-3 text-xs leading-relaxed outline-none"
+              style={{
+                background: theme.surfaceMuted,
+                borderColor: theme.border,
+                color: theme.text,
+              }}
+            />
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setNoteDraft(null)}
+                className="rounded-xl border px-4 py-2 text-xs"
+                style={{ borderColor: theme.border }}
+              >
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  void createHighlight(
+                    noteDraft.text,
+                    noteDraft.paragraphIndex,
+                    noteDraft.color,
+                    noteDraft.note
+                  );
+                  setNoteDraft(null);
+                }}
+                className="rounded-xl px-4 py-2 text-xs font-medium text-white"
+                style={{ background: theme.accent }}
+              >
+                保存想法
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Toolbar (Auto-hide) */}
+      <nav
+        className={`fixed inset-x-0 bottom-0 z-30 border-t backdrop-blur-md transition-transform duration-250 ${
+          showChrome ? 'translate-y-0' : 'translate-y-full'
+        }`}
+        style={{
+          background: `${theme.surface}f2`,
+          borderColor: theme.border,
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mx-auto max-w-3xl space-y-2.5 px-4 py-3">
+          {/* Chapter progress scrubber */}
+          <div className="flex items-center gap-3 text-xs">
+            <button
+              disabled={chapterIndex === 0}
+              onClick={() => goToChapter(chapterIndex - 1, { ratio: 0 })}
+              className="shrink-0 rounded-lg px-2 py-1 hover:opacity-75 disabled:opacity-35"
+            >
+              上一章
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, chapters.length - 1)}
+              value={chapterIndex}
+              onChange={(e) =>
+                goToChapter(Number(e.target.value), { ratio: 0, pageTarget: 'start' })
+              }
+              className="flex-1 accent-amber-700"
+            />
+            <button
+              disabled={chapterIndex >= chapters.length - 1}
+              onClick={() => goToChapter(chapterIndex + 1, { ratio: 0 })}
+              className="shrink-0 rounded-lg px-2 py-1 hover:opacity-75 disabled:opacity-35"
+            >
+              下一章
+            </button>
+          </div>
+
+          {/* 5 Primary Actions */}
+          <div className="grid grid-cols-5 gap-1 text-[11px]">
+            <button
+              onClick={() => {
+                setDrawerTab('toc');
+                setDrawerOpen(true);
+              }}
+              className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:opacity-75"
+            >
+              <List className="h-4.5 w-4.5" />
+              <span>目录</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setTtsOpen((v) => !v);
+                setShowChrome(false);
+              }}
+              className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:opacity-75"
+              style={{ color: ttsPlaying ? theme.accent : theme.text }}
+            >
+              <Headphones className="h-4.5 w-4.5" />
+              <span>听书</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setAutoScrollActive((v) => !v);
+                setAutoScrollPaused(false);
+                setShowChrome(false);
+                if (settings.readingMode !== 'scroll') {
+                  onChangeSettings({ readingMode: 'scroll' });
+                }
+              }}
+              className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:opacity-75"
+              style={{ color: autoScrollActive ? theme.accent : theme.text }}
+            >
+              <PlayCircle className="h-4.5 w-4.5" />
+              <span>自动滚屏</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setDrawerTab('notes');
+                setDrawerOpen(true);
+              }}
+              className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:opacity-75"
+            >
+              <NotebookPen className="h-4.5 w-4.5" />
+              <span>笔记 ({highlights.length})</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setSettingsOpen(true);
+                setShowChrome(false);
+              }}
+              className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:opacity-75"
+            >
+              <Settings2 className="h-4.5 w-4.5" />
+              <span>排版</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      {/* Sub-panels & Drawers */}
+      <ReaderDrawer
+        open={drawerOpen}
+        initialTab={drawerTab}
+        onClose={() => setDrawerOpen(false)}
+        book={book}
+        chapters={chapters}
+        currentChapterIndex={chapterIndex}
+        bookmarks={bookmarks}
+        highlights={highlights}
+        theme={theme}
+        onSelectChapter={(idx, paraIdx) =>
+          goToChapter(idx, { paragraphIndex: paraIdx, ratio: 0, pageTarget: 'start' })
+        }
+        onJumpBookmark={(bm) =>
+          goToChapter(bm.chapterIndex, { ratio: bm.chapterProgress })
+        }
+        onDeleteBookmark={async (id) => {
+          await deleteBookmark(id);
+          setBookmarks((prev) => prev.filter((b) => b.id !== id));
+        }}
+        onDeleteHighlight={async (id) => {
+          await deleteHighlight(id);
+          setHighlights((prev) => prev.filter((h) => h.id !== id));
+        }}
+        onUpdateHighlightNote={async (hl, note) => {
+          const updated: Highlight = {
+            ...hl,
+            note: note || undefined,
+            updatedAt: Date.now(),
+          };
+          await saveHighlight(updated);
+          setHighlights((prev) =>
+            prev.map((item) => (item.id === hl.id ? updated : item))
+          );
+        }}
+        onShareQuote={(quote, chTitle, note) =>
+          setQuoteCard({ quote, chapterTitle: chTitle, note })
+        }
+      />
+
+      <ReaderSettingsPanel
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        theme={theme}
+        onChange={onChangeSettings}
+      />
+
+      <SearchDrawer
+        open={searchOpen}
+        initialQuery={searchInitialQuery}
+        onClose={() => setSearchOpen(false)}
+        chapters={chapters}
+        theme={theme}
+        onJumpToMatch={(chIdx, pIdx, kw) => {
+          setActiveSearchKeyword(kw);
+          goToChapter(chIdx, { paragraphIndex: pIdx });
+          showToast(`已定位至：${chapters[chIdx]?.title}`);
+        }}
+      />
+
+      <TtsBar
+        open={ttsOpen}
+        isPlaying={ttsPlaying}
+        isPaused={ttsPaused}
+        currentParagraphIndex={ttsParagraphIndex}
+        totalParagraphs={processedParagraphs.length}
+        sleepRemainingSec={sleepRemainingSec}
+        stopAfterChapter={stopAfterChapter}
+        settings={settings}
+        theme={theme}
+        onPlayPause={() => {
+          if (!ttsPlaying) {
+            speakParagraphAt(ttsParagraphIndex, chapterIndex);
+          } else if (ttsPaused) {
+            window.speechSynthesis.resume();
+            setTtsPaused(false);
+          } else {
+            window.speechSynthesis.pause();
+            setTtsPaused(true);
+          }
+        }}
+        onStop={stopTts}
+        onPrevParagraph={() => {
+          const prev = Math.max(0, ttsParagraphIndex - 1);
+          speakParagraphAt(prev, chapterIndex);
+        }}
+        onNextParagraph={() => {
+          const next = Math.min(
+            processedParagraphs.length - 1,
+            ttsParagraphIndex + 1
+          );
+          speakParagraphAt(next, chapterIndex);
+        }}
+        onChangeSettings={(patch) => {
+          onChangeSettings(patch);
+          if (ttsPlaying && !ttsPaused) {
+            setTimeout(() => speakParagraphAt(ttsParagraphIndex, chapterIndex), 60);
+          }
+        }}
+        onSetSleepTimer={(val) => {
+          if (val === null) {
+            setSleepRemainingSec(null);
+            setStopAfterChapter(false);
+          } else if (val === 'chapter') {
+            setSleepRemainingSec(null);
+            setStopAfterChapter(true);
+          } else {
+            setStopAfterChapter(false);
+            setSleepRemainingSec(val * 60);
+          }
+        }}
+        onClose={() => {
+          stopTts();
+          setTtsOpen(false);
+        }}
+      />
+
+      <QuoteCardModal
+        open={Boolean(quoteCard)}
+        quote={quoteCard?.quote || ''}
+        initialNote={quoteCard?.note || ''}
+        bookTitle={book.title}
+        author={book.author}
+        chapterTitle={quoteCard?.chapterTitle || processedTitle}
+        theme={theme}
+        onClose={() => setQuoteCard(null)}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,17 @@
+{
+  "name": "墨韵阅读 · MoYun Reader",
+  "short_name": "墨韵阅读",
+  "description": "私人沉浸式 Web 小说阅读器，支持本地上传 TXT/EPUB/Markdown，离线阅读与听书。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f7f4ee",
+  "theme_color": "#f7f4ee",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
