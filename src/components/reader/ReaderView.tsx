@@ -371,15 +371,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [chapters.length]
   );
 
-  // Restore scroll position or jump to paragraph in Scroll Mode
+  // Restore scroll position or jump to paragraph in Scroll Mode (window-level scroll for iOS Safari auto-collapse)
   useEffect(() => {
     if (settings.readingMode !== 'scroll') return;
-    const container = scrollContainerRef.current;
-    if (!container) return;
 
     const raf = requestAnimationFrame(() => {
       if (pendingParagraphRef.current !== null) {
-        const targetEl = container.querySelector(
+        const targetEl = scrollContainerRef.current?.querySelector(
           `[data-para-index="${pendingParagraphRef.current}"]`
         ) as HTMLElement | null;
         if (targetEl) {
@@ -388,25 +386,55 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         pendingParagraphRef.current = null;
         pendingScrollRatioRef.current = null;
       } else if (pendingScrollRatioRef.current !== null) {
-        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-        container.scrollTop = Math.round(maxScroll * pendingScrollRatioRef.current);
+        const doc = document.documentElement;
+        const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+        window.scrollTo({
+          top: Math.round(maxScroll * pendingScrollRatioRef.current),
+          behavior: 'auto',
+        });
         pendingScrollRatioRef.current = null;
       }
     });
     return () => cancelAnimationFrame(raf);
   }, [chapterIndex, settings.readingMode, processedParagraphs.length]);
 
-  // Handle scroll progress tracking
-  const handleScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const maxScroll = el.scrollHeight - el.clientHeight;
-    if (maxScroll <= 0) {
-      setChapterProgress(1);
-    } else {
-      setChapterProgress(Math.min(1, Math.max(0, el.scrollTop / maxScroll)));
-    }
-  }, []);
+  // Track window scroll progress & auto-hide toolbars when scrolling down (syncs with Safari bar collapse)
+  useEffect(() => {
+    if (settings.readingMode !== 'scroll') return;
+    let lastY = window.scrollY;
+
+    const onWindowScroll = () => {
+      const y = window.scrollY;
+      const doc = document.documentElement;
+      const maxScroll = doc.scrollHeight - window.innerHeight;
+      if (maxScroll <= 0) {
+        setChapterProgress(1);
+      } else {
+        setChapterProgress(Math.min(1, Math.max(0, y / maxScroll)));
+      }
+      if (y - lastY > 14 && y > 48) {
+        setShowChrome((cur) => (cur ? false : cur));
+      }
+      lastY = y;
+    };
+
+    window.addEventListener('scroll', onWindowScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onWindowScroll);
+  }, [settings.readingMode]);
+
+  // Lock body scroll only in Paginated Mode so iOS Safari never vertically rubber-bands during horizontal page drag
+  useEffect(() => {
+    if (settings.readingMode !== 'paginated') return;
+    window.scrollTo(0, 0);
+    const prevOverflow = document.body.style.overflow;
+    const prevOverscroll = document.documentElement.style.overscrollBehavior;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overscrollBehavior = 'none';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.documentElement.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [settings.readingMode]);
 
   // Exact full-bleed column geometry: zero clipped blank margins on screen edges
   const paginatedMetrics = useMemo(() => {
@@ -504,9 +532,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const ro = new ResizeObserver(() => recalculatePagination());
     ro.observe(vp);
+    const vv = window.visualViewport;
+    const onVvResize = () => requestAnimationFrame(recalculatePagination);
+    vv?.addEventListener('resize', onVvResize);
+    window.addEventListener('orientationchange', onVvResize);
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      vv?.removeEventListener('resize', onVvResize);
+      window.removeEventListener('orientationchange', onVvResize);
     };
   }, [
     settings.readingMode,
@@ -535,16 +569,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         showToast('已经是最后一页了');
       }
     } else {
-      const el = scrollContainerRef.current;
-      if (!el) return;
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) {
+      const doc = document.documentElement;
+      if (window.scrollY + window.innerHeight >= doc.scrollHeight - 24) {
         if (chapterIndex < chapters.length - 1) {
           goToChapter(chapterIndex + 1, { ratio: 0 });
         } else {
           showToast('已经是最后一章了');
         }
       } else {
-        el.scrollBy({ top: el.clientHeight * 0.86, behavior: 'smooth' });
+        window.scrollBy({ top: window.innerHeight * 0.86, behavior: 'smooth' });
       }
     }
   }, [
@@ -569,16 +602,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         showToast('已经是第一页了');
       }
     } else {
-      const el = scrollContainerRef.current;
-      if (!el) return;
-      if (el.scrollTop <= 16) {
+      if (window.scrollY <= 16) {
         if (chapterIndex > 0) {
           goToChapter(chapterIndex - 1, { ratio: 0.98 });
         } else {
           showToast('已经是第一章了');
         }
       } else {
-        el.scrollBy({ top: -el.clientHeight * 0.86, behavior: 'smooth' });
+        window.scrollBy({ top: -window.innerHeight * 0.86, behavior: 'smooth' });
       }
     }
   }, [
@@ -629,7 +660,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [turnNextPage, turnPrevPage, autoScrollActive, settings.readingMode]);
 
-  // Auto-scroll loop (Scroll mode)
+  // Auto-scroll loop (Scroll mode via window scroll)
   useEffect(() => {
     if (!autoScrollActive || autoScrollPaused) return;
     if (settings.readingMode !== 'scroll') {
@@ -643,18 +674,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const step = (now: number) => {
       const dt = Math.min(50, now - lastTime) / 1000;
       lastTime = now;
-      const el = scrollContainerRef.current;
-      if (el) {
-        const pxPerSec = 18 + settings.autoScrollSpeed * 14;
-        el.scrollTop += pxPerSec * dt;
-        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
-          if (chapterIndexRef.current < chapters.length - 1) {
-            goToChapter(chapterIndexRef.current + 1, { ratio: 0 });
-          } else {
-            setAutoScrollActive(false);
-            showToast('已自动滚动至全书末尾');
-            return;
-          }
+      const doc = document.documentElement;
+      const pxPerSec = 18 + settings.autoScrollSpeed * 14;
+      window.scrollBy(0, pxPerSec * dt);
+      if (window.scrollY + window.innerHeight >= doc.scrollHeight - 4) {
+        if (chapterIndexRef.current < chapters.length - 1) {
+          goToChapter(chapterIndexRef.current + 1, { ratio: 0 });
+        } else {
+          setAutoScrollActive(false);
+          showToast('已自动滚动至全书末尾');
+          return;
         }
       }
       rafId = requestAnimationFrame(step);
@@ -1251,10 +1280,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     lineHeight: settings.lineHeight,
   };
 
+  const isPaginated = settings.readingMode === 'paginated';
+
   return (
     <div
-      className="relative flex h-screen w-screen flex-col overflow-hidden transition-colors duration-300 select-text"
-      style={{ background: theme.bg, color: theme.text }}
+      className={`relative flex w-full flex-col transition-colors duration-300 select-text ${
+        isPaginated ? 'h-dvh overflow-hidden' : 'min-h-dvh'
+      }`}
+      style={{
+        background: theme.bg,
+        color: theme.text,
+        height: isPaginated ? '100dvh' : undefined,
+      }}
     >
       {/* Eye-care Brightness Dimmer Overlay */}
       {settings.brightness < 100 && (
@@ -1279,6 +1316,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         style={{
           background: `${theme.surface}eb`,
           borderColor: theme.border,
+          paddingTop: 'env(safe-area-inset-top)',
         }}
       >
         <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-2 px-3 sm:px-5">
@@ -1356,14 +1394,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       </header>
 
       {/* Main Reading Area */}
-      {settings.readingMode === 'scroll' ? (
+      {!isPaginated ? (
         <main
           ref={scrollContainerRef}
-          onScroll={handleScroll}
           onClick={handleSurfaceClick}
           onMouseUp={handleTextSelection}
           onTouchEnd={handleTextSelection}
-          className="reader-content flex-1 overflow-y-auto px-5 pt-18 pb-28 sm:px-10"
+          className="reader-content w-full flex-1 px-4 pt-18 pb-24 sm:px-10"
+          style={{
+            paddingTop: 'calc(4.5rem + env(safe-area-inset-top))',
+            paddingBottom: 'calc(6rem + env(safe-area-inset-bottom))',
+          }}
         >
           <article
             className="mx-auto w-full transition-all"
@@ -1466,8 +1507,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onClick={handleSurfaceClick}
           onMouseUp={handleTextSelection}
           onWheel={handlePaginatedWheel}
-          className="reader-content relative flex flex-1 items-center justify-center overflow-hidden px-0 pt-5 pb-9"
-          style={{ overscrollBehaviorX: 'none' }}
+          className="reader-content relative flex flex-1 items-center justify-center overflow-hidden px-0"
+          style={{
+            overscrollBehaviorX: 'none',
+            paddingTop: 'calc(14px + env(safe-area-inset-top))',
+            paddingBottom: 'calc(34px + env(safe-area-inset-bottom))',
+          }}
         >
           {/* Floating desktop side arrows (zero layout margin reserved) */}
           <button
@@ -1605,8 +1650,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {/* Persistent Minimal Status Bar */}
       {settings.showStatusBar && (
         <footer
-          className="pointer-events-none fixed inset-x-0 bottom-0 z-10 flex h-8 items-center justify-between px-4 text-[11px] sm:px-8"
-          style={{ color: theme.textMuted }}
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-10 flex items-center justify-between px-4 text-[11px] sm:px-8"
+          style={{
+            color: theme.textMuted,
+            background: settings.readingMode === 'scroll' ? `${theme.bg}e0` : 'transparent',
+            minHeight: 'calc(2rem + env(safe-area-inset-bottom))',
+            paddingBottom: 'env(safe-area-inset-bottom)',
+          }}
         >
           <span className="max-w-[55%] truncate">{processedTitle}</span>
           <div className="flex items-center gap-3">
@@ -1852,6 +1902,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         style={{
           background: `${theme.surface}f2`,
           borderColor: theme.border,
+          paddingBottom: 'env(safe-area-inset-bottom)',
         }}
         onClick={(e) => e.stopPropagation()}
       >

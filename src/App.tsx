@@ -46,11 +46,14 @@ export function App() {
 
   const theme = READER_THEMES[settings.theme] || READER_THEMES.parchment;
 
-  // Keep theme-color meta tag in sync for mobile browsers / PWA
+  // Keep theme-color meta tag & document background in sync for iOS Safari chrome & bounce
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme.bg);
-  }, [theme.bg]);
+    document.documentElement.style.backgroundColor = theme.bg;
+    document.body.style.backgroundColor = theme.bg;
+    document.documentElement.style.colorScheme = theme.isDark ? 'dark' : 'light';
+  }, [theme.bg, theme.isDark]);
 
   const refreshLibrary = useCallback(async () => {
     const [allBooks, allRules] = await Promise.all([
