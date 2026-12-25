@@ -119,16 +119,107 @@ export function saveCategories(categories: string[]): void {
   }
 }
 
+/* ---------------- Instant Synchronous Progress Snapshot ---------------- */
+
+const PROGRESS_SNAPSHOT_KEY = 'moyun-progress-sync-v1';
+
+export interface ProgressSnapshot {
+  currentChapterIndex: number;
+  chapterProgress: number;
+  overallProgress: number;
+  pageIndex?: number;
+  totalPages?: number;
+  lastReadAt: number;
+  finished?: boolean;
+}
+
+function loadAllProgressSnapshots(): Record<string, ProgressSnapshot> {
+  try {
+    const raw = localStorage.getItem(PROGRESS_SNAPSHOT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveProgressSnapshotSync(
+  bookId: string,
+  snapshot: ProgressSnapshot
+): void {
+  try {
+    const all = loadAllProgressSnapshots();
+    all[bookId] = snapshot;
+    localStorage.setItem(PROGRESS_SNAPSHOT_KEY, JSON.stringify(all));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getProgressSnapshotSync(
+  bookId: string
+): ProgressSnapshot | null {
+  const all = loadAllProgressSnapshots();
+  return all[bookId] || null;
+}
+
+export function deleteProgressSnapshotSync(bookId: string): void {
+  try {
+    const all = loadAllProgressSnapshots();
+    if (bookId in all) {
+      delete all[bookId];
+      localStorage.setItem(PROGRESS_SNAPSHOT_KEY, JSON.stringify(all));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function mergeBookWithSnapshot(
+  book: Book,
+  snap: ProgressSnapshot | null | undefined
+): Book {
+  if (!snap || snap.lastReadAt < book.lastReadAt) return book;
+  return {
+    ...book,
+    currentChapterIndex: Math.min(
+      Math.max(0, snap.currentChapterIndex),
+      Math.max(0, book.totalChapters - 1)
+    ),
+    chapterProgress: snap.chapterProgress,
+    overallProgress: snap.overallProgress,
+    lastReadAt: snap.lastReadAt,
+    finished: Boolean(book.finished || snap.finished),
+  };
+}
+
 /* ---------------- Books & Chapters ---------------- */
 
 export async function getAllBooks(): Promise<Book[]> {
   const db = await getDB();
-  return db.getAll('books');
+  const books = await db.getAll('books');
+  const snapshots = loadAllProgressSnapshots();
+  const merged: Book[] = [];
+  for (const b of books) {
+    const m = mergeBookWithSnapshot(b, snapshots[b.id]);
+    if (m !== b) {
+      void db.put('books', m);
+    }
+    merged.push(m);
+  }
+  return merged;
 }
 
 export async function getBook(id: string): Promise<Book | undefined> {
   const db = await getDB();
-  return db.get('books', id);
+  const book = await db.get('books', id);
+  if (!book) return undefined;
+  const m = mergeBookWithSnapshot(book, getProgressSnapshotSync(id));
+  if (m !== book) {
+    void db.put('books', m);
+  }
+  return m;
 }
 
 export async function saveBookWithContent(
@@ -162,6 +253,7 @@ export async function updateBookContent(
 }
 
 export async function deleteBook(bookId: string): Promise<void> {
+  deleteProgressSnapshotSync(bookId);
   const db = await getDB();
   const tx = db.transaction(
     ['books', 'contents', 'bookmarks', 'highlights'],

@@ -40,9 +40,11 @@ import {
   deleteHighlight,
   getBookmarksByBook,
   getHighlightsByBook,
+  getProgressSnapshotSync,
   recordReadingActivity,
   saveBookmark,
   saveHighlight,
+  saveProgressSnapshotSync,
 } from '../../utils/storage';
 import { ReaderDrawer } from './ReaderDrawer';
 import { ReaderSettingsPanel } from './ReaderSettingsPanel';
@@ -69,6 +71,13 @@ interface SelectionMenuState {
   y: number;
 }
 
+type PageRestoreTarget =
+  | { kind: 'start' }
+  | { kind: 'end' }
+  | { kind: 'exact'; pageIndex: number; totalPages?: number; fallbackRatio: number }
+  | { kind: 'ratio'; ratio: number }
+  | null;
+
 export const ReaderView: React.FC<ReaderViewProps> = ({
   book,
   chapters,
@@ -80,10 +89,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onChangeSettings,
   onToggleDarkMode,
 }) => {
-  const [chapterIndex, setChapterIndex] = useState(
-    Math.min(Math.max(0, book.currentChapterIndex), Math.max(0, chapters.length - 1))
-  );
-  const [chapterProgress, setChapterProgress] = useState(book.chapterProgress || 0);
+  // Resolve freshest saved progress (preferring newer synchronous localStorage snapshot over IndexedDB)
+  const initialProgress = useMemo(() => {
+    const snap = getProgressSnapshotSync(book.id);
+    const useSnap = Boolean(snap && snap.lastReadAt >= book.lastReadAt);
+    const chIdx = Math.min(
+      Math.max(0, useSnap && snap ? snap.currentChapterIndex : book.currentChapterIndex),
+      Math.max(0, chapters.length - 1)
+    );
+    const chRatio = useSnap && snap ? snap.chapterProgress : book.chapterProgress || 0;
+    const savedPageIndex =
+      useSnap && snap && typeof snap.pageIndex === 'number'
+        ? snap.pageIndex
+        : snap &&
+            snap.currentChapterIndex === chIdx &&
+            typeof snap.pageIndex === 'number'
+          ? snap.pageIndex
+          : undefined;
+    const savedTotalPages =
+      savedPageIndex !== undefined && snap ? snap.totalPages : undefined;
+    return { chIdx, chRatio, savedPageIndex, savedTotalPages };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book.id]);
+
+  const [chapterIndex, setChapterIndex] = useState(initialProgress.chIdx);
+  const [chapterProgress, setChapterProgress] = useState(initialProgress.chRatio);
   const [showChrome, setShowChrome] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'toc' | 'bookmarks' | 'notes'>('toc');
@@ -119,8 +149,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const paginatedViewportRef = useRef<HTMLDivElement>(null);
   const paginatedContentRef = useRef<HTMLDivElement>(null);
   const [vpWidth, setVpWidth] = useState(0);
-  const [pageIndex, setPageIndex] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
+  const [pageIndex, setPageIndex] = useState(initialProgress.savedPageIndex ?? 0);
+  const [totalPages, setTotalPages] = useState(initialProgress.savedTotalPages ?? 1);
   const [pageStep, setPageStep] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [dragOffset, setDragOffset] = useState(0);
@@ -129,7 +159,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     ready: boolean;
     label: string;
   } | null>(null);
-  const pendingPageTargetRef = useRef<'start' | 'end' | number | null>(null);
+  const pendingPageTargetRef = useRef<PageRestoreTarget>(
+    initialProgress.savedPageIndex !== undefined
+      ? {
+          kind: 'exact',
+          pageIndex: initialProgress.savedPageIndex,
+          totalPages: initialProgress.savedTotalPages,
+          fallbackRatio: initialProgress.chRatio,
+        }
+      : initialProgress.chRatio > 0
+        ? { kind: 'ratio', ratio: initialProgress.chRatio }
+        : { kind: 'start' }
+  );
+  const hasRestoredInitialRef = useRef(false);
+  const pageIndexRef = useRef(pageIndex);
+  pageIndexRef.current = pageIndex;
+  const totalPagesRef = useRef(totalPages);
+  totalPagesRef.current = totalPages;
+  const prevReadingModeRef = useRef(settings.readingMode);
   const justDraggedAtRef = useRef(0);
   const dragStateRef = useRef<{
     active: boolean;
@@ -153,7 +200,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Scroll Mode ref
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const pendingScrollRatioRef = useRef<number | null>(book.chapterProgress || 0);
+  const pendingScrollRatioRef = useRef<number | null>(initialProgress.chRatio);
   const pendingParagraphRef = useRef<number | null>(null);
 
   // Auto-scroll state
@@ -290,34 +337,117 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [computeOverallProgress, chapterIndex, chapterProgress]
   );
 
-  // Save reading progress to IndexedDB (debounced)
-  const persistProgress = useCallback(
-    async (chIdx: number, chRatio: number, addedSecs = 0) => {
+  // Synchronous real-time snapshot writer (guaranteed to survive instant Safari tab close / Back)
+  const writeProgressSync = useCallback(
+    (chIdx: number, chRatio: number, pgIdx?: number, totalPgs?: number) => {
       const latest = bookRef.current;
       const overall = computeOverallProgress(chIdx, chRatio);
       const isAtEnd =
         chIdx >= chapters.length - 1 && (chRatio >= 0.92 || chapters.length === 1);
+      const now = Date.now();
+      saveProgressSnapshotSync(latest.id, {
+        currentChapterIndex: chIdx,
+        chapterProgress: Number(chRatio.toFixed(4)),
+        overallProgress: Number(overall.toFixed(2)),
+        pageIndex: pgIdx,
+        totalPages: totalPgs,
+        lastReadAt: now,
+        finished: latest.finished || isAtEnd,
+      });
+      return { overall, isAtEnd, now };
+    },
+    [chapters.length, computeOverallProgress]
+  );
+
+  // Save reading progress to both synchronous localStorage AND IndexedDB
+  const persistProgress = useCallback(
+    async (
+      chIdx: number,
+      chRatio: number,
+      addedSecs = 0,
+      pgIdx?: number,
+      totalPgs?: number
+    ) => {
+      const latest = bookRef.current;
+      const { overall, isAtEnd, now } = writeProgressSync(
+        chIdx,
+        chRatio,
+        pgIdx,
+        totalPgs
+      );
       const updated: Book = {
         ...latest,
         currentChapterIndex: chIdx,
         chapterProgress: Number(chRatio.toFixed(4)),
         overallProgress: Number(overall.toFixed(2)),
-        lastReadAt: Date.now(),
+        lastReadAt: now,
         readSeconds: latest.readSeconds + addedSecs,
         finished: latest.finished || isAtEnd,
       };
       bookRef.current = updated;
       await onUpdateBook(updated);
     },
-    [chapters.length, computeOverallProgress, onUpdateBook]
+    [writeProgressSync, onUpdateBook]
   );
 
+  // Flush current live position synchronously (used by pagehide, visibilitychange, Back button, unmount)
+  const flushCurrentProgressSync = useCallback(
+    (addedSecs = 0) => {
+      if (!hasRestoredInitialRef.current) return;
+      const pgIdx =
+        settings.readingMode === 'paginated' ? pageIndexRef.current : undefined;
+      const totalPgs =
+        settings.readingMode === 'paginated' ? totalPagesRef.current : undefined;
+      void persistProgress(
+        chapterIndexRef.current,
+        chapterProgressRef.current,
+        addedSecs,
+        pgIdx,
+        totalPgs
+      );
+    },
+    [settings.readingMode, persistProgress]
+  );
+
+  // Short-debounced IndexedDB sync when chapter/progress changes (after initial restore finishes)
   useEffect(() => {
+    if (!hasRestoredInitialRef.current) return;
+    const pgIdx =
+      settings.readingMode === 'paginated' ? pageIndexRef.current : undefined;
+    const totalPgs =
+      settings.readingMode === 'paginated' ? totalPagesRef.current : undefined;
+    writeProgressSync(chapterIndex, chapterProgress, pgIdx, totalPgs);
+
     const timer = setTimeout(() => {
-      void persistProgress(chapterIndex, chapterProgress, 0);
-    }, 650);
+      void persistProgress(chapterIndex, chapterProgress, 0, pgIdx, totalPgs);
+    }, 180);
     return () => clearTimeout(timer);
-  }, [chapterIndex, chapterProgress, persistProgress]);
+  }, [
+    chapterIndex,
+    chapterProgress,
+    pageIndex,
+    settings.readingMode,
+    writeProgressSync,
+    persistProgress,
+  ]);
+
+  // Guaranteed iOS Safari / desktop flush on tab close, app switch, or browser Back
+  useEffect(() => {
+    const onPageHide = () => flushCurrentProgressSync(0);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushCurrentProgressSync(0);
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushCurrentProgressSync]);
 
   // Active reading timer (ticks every 1s while visible, flushes every 15s & on unmount)
   useEffect(() => {
@@ -328,11 +458,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           const delta = readSecondsAccRef.current;
           readSecondsAccRef.current = 0;
           void recordReadingActivity(bookRef.current.id, delta, 0);
-          void persistProgress(
-            chapterIndexRef.current,
-            chapterProgressRef.current,
-            delta
-          );
+          flushCurrentProgressSync(delta);
         }
       }
     }, 1000);
@@ -344,13 +470,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (rem > 0) {
         void recordReadingActivity(bookRef.current.id, rem, 0);
       }
-      void persistProgress(
-        chapterIndexRef.current,
-        chapterProgressRef.current,
-        rem
-      );
+      flushCurrentProgressSync(rem);
     };
-  }, [persistProgress]);
+  }, [flushCurrentProgressSync]);
+
+  // Preserve reading position when toggling between Scroll Mode <-> Paginated Mode
+  useEffect(() => {
+    if (prevReadingModeRef.current === settings.readingMode) return;
+    prevReadingModeRef.current = settings.readingMode;
+    if (settings.readingMode === 'paginated') {
+      pendingPageTargetRef.current = {
+        kind: 'ratio',
+        ratio: chapterProgressRef.current,
+      };
+    } else {
+      pendingScrollRatioRef.current = chapterProgressRef.current;
+    }
+  }, [settings.readingMode]);
 
   // Chapter navigation
   const goToChapter = useCallback(
@@ -365,10 +501,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setChapterProgress(ratio);
       pendingScrollRatioRef.current = opts?.paragraphIndex != null ? null : ratio;
       pendingParagraphRef.current = opts?.paragraphIndex ?? null;
-      pendingPageTargetRef.current = opts?.pageTarget ?? 'start';
+      if (opts?.pageTarget === 'end') {
+        pendingPageTargetRef.current = { kind: 'end' };
+      } else if (opts?.pageTarget === 'start') {
+        pendingPageTargetRef.current = { kind: 'start' };
+      } else if (opts?.ratio !== undefined && opts.ratio > 0) {
+        pendingPageTargetRef.current = { kind: 'ratio', ratio: opts.ratio };
+      } else {
+        pendingPageTargetRef.current = { kind: 'start' };
+      }
       setTtsParagraphIndex(opts?.paragraphIndex ?? 0);
+      hasRestoredInitialRef.current = true;
+      writeProgressSync(clamped, ratio, opts?.pageTarget === 'start' ? 0 : undefined);
     },
-    [chapters.length]
+    [chapters.length, writeProgressSync]
   );
 
   // Restore scroll position or jump to paragraph in Scroll Mode (window-level scroll for iOS Safari auto-collapse)
@@ -394,6 +540,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         });
         pendingScrollRatioRef.current = null;
       }
+      hasRestoredInitialRef.current = true;
     });
     return () => cancelAnimationFrame(raf);
   }, [chapterIndex, settings.readingMode, processedParagraphs.length]);
@@ -407,10 +554,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const y = window.scrollY;
       const doc = document.documentElement;
       const maxScroll = doc.scrollHeight - window.innerHeight;
-      if (maxScroll <= 0) {
-        setChapterProgress(1);
-      } else {
-        setChapterProgress(Math.min(1, Math.max(0, y / maxScroll)));
+      const ratio = maxScroll <= 0 ? 1 : Math.min(1, Math.max(0, y / maxScroll));
+      setChapterProgress(ratio);
+      if (hasRestoredInitialRef.current) {
+        writeProgressSync(chapterIndexRef.current, ratio);
       }
       if (y - lastY > 14 && y > 48) {
         setShowChrome((cur) => (cur ? false : cur));
@@ -420,7 +567,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     window.addEventListener('scroll', onWindowScroll, { passive: true });
     return () => window.removeEventListener('scroll', onWindowScroll);
-  }, [settings.readingMode]);
+  }, [settings.readingMode, writeProgressSync]);
 
   // Lock body scroll only in Paginated Mode so iOS Safari never vertically rubber-bands during horizontal page drag
   useEffect(() => {
@@ -478,8 +625,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const measuredW = Math.floor(vp.clientWidth);
     if (measuredW <= 0) return;
 
+    // Wait for React to render paginatedContentRef at the true viewport width before measuring/restoring
     if (measuredW !== vpWidth) {
       setVpWidth(measuredW);
+      return;
     }
 
     const isDouble = settings.columnMode === 'double' && measuredW >= 820;
@@ -497,9 +646,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     setPageStep(step);
     setTotalPages(pages);
+    totalPagesRef.current = pages;
 
     setPageIndex((prev) => {
       let target = prev;
+      const pending = pendingPageTargetRef.current;
+
       if (pendingParagraphRef.current !== null) {
         const paraEl = content.querySelector(
           `[data-para-index="${pendingParagraphRef.current}"]`
@@ -509,20 +661,40 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }
         pendingParagraphRef.current = null;
         pendingPageTargetRef.current = null;
-      } else if (pendingPageTargetRef.current === 'start') {
+      } else if (pending?.kind === 'start') {
         target = 0;
-      } else if (pendingPageTargetRef.current === 'end') {
+        pendingPageTargetRef.current = null;
+      } else if (pending?.kind === 'end') {
         target = pages - 1;
-      } else if (typeof pendingPageTargetRef.current === 'number') {
-        target = Math.min(pages - 1, Math.max(0, pendingPageTargetRef.current));
+        pendingPageTargetRef.current = null;
+      } else if (pending?.kind === 'exact') {
+        if (pending.totalPages && pending.totalPages === pages) {
+          target = Math.min(pages - 1, Math.max(0, pending.pageIndex));
+        } else {
+          target = Math.min(
+            pages - 1,
+            Math.max(0, Math.round(pending.fallbackRatio * Math.max(0, pages - 1)))
+          );
+        }
+        pendingPageTargetRef.current = null;
+      } else if (pending?.kind === 'ratio') {
+        target = Math.min(
+          pages - 1,
+          Math.max(0, Math.round(pending.ratio * Math.max(0, pages - 1)))
+        );
+        pendingPageTargetRef.current = null;
       } else {
         target = Math.min(pages - 1, Math.max(0, prev));
       }
-      pendingPageTargetRef.current = null;
-      setChapterProgress(pages <= 1 ? 1 : target / (pages - 1));
+
+      pageIndexRef.current = target;
+      const ratio = pages <= 1 ? 1 : target / (pages - 1);
+      setChapterProgress(ratio);
+      hasRestoredInitialRef.current = true;
+      writeProgressSync(chapterIndexRef.current, ratio, target, pages);
       return target;
     });
-  }, [settings.readingMode, settings.columnMode, vpWidth]);
+  }, [settings.readingMode, settings.columnMode, vpWidth, writeProgressSync]);
 
   useEffect(() => {
     if (settings.readingMode !== 'paginated') return;
@@ -561,8 +733,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (settings.readingMode === 'paginated') {
       if (pageIndex < totalPages - 1) {
         const next = pageIndex + 1;
+        const ratio = totalPages <= 1 ? 1 : next / (totalPages - 1);
+        pageIndexRef.current = next;
         setPageIndex(next);
-        setChapterProgress(totalPages <= 1 ? 1 : next / (totalPages - 1));
+        setChapterProgress(ratio);
+        hasRestoredInitialRef.current = true;
+        void persistProgress(chapterIndex, ratio, 0, next, totalPages);
       } else if (chapterIndex < chapters.length - 1) {
         goToChapter(chapterIndex + 1, { pageTarget: 'start' });
       } else {
@@ -587,6 +763,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     chapterIndex,
     chapters.length,
     goToChapter,
+    persistProgress,
     showToast,
   ]);
 
@@ -594,8 +771,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (settings.readingMode === 'paginated') {
       if (pageIndex > 0) {
         const prev = pageIndex - 1;
+        const ratio = totalPages <= 1 ? 1 : prev / (totalPages - 1);
+        pageIndexRef.current = prev;
         setPageIndex(prev);
-        setChapterProgress(totalPages <= 1 ? 1 : prev / (totalPages - 1));
+        setChapterProgress(ratio);
+        hasRestoredInitialRef.current = true;
+        void persistProgress(chapterIndex, ratio, 0, prev, totalPages);
       } else if (chapterIndex > 0) {
         goToChapter(chapterIndex - 1, { pageTarget: 'end' });
       } else {
@@ -618,6 +799,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     totalPages,
     chapterIndex,
     goToChapter,
+    persistProgress,
     showToast,
   ]);
 
@@ -1322,7 +1504,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-2 px-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
             <button
-              onClick={onBack}
+              onClick={() => {
+                flushCurrentProgressSync(0);
+                onBack();
+              }}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition hover:opacity-75"
               style={{ background: theme.surfaceMuted }}
               title="返回书架"

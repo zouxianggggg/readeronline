@@ -147,16 +147,28 @@ export function App() {
     await refreshLibrary();
   }, [refreshLibrary]);
 
-  const handleOpenBook = useCallback(async (book: Book) => {
+  const openBookById = useCallback(async (bookId: string, updateHash = true) => {
     setOpeningBook(true);
-    const content = await getBookContent(book.id);
+    const content = await getBookContent(bookId);
     if (content && content.chapters.length > 0) {
       setActiveChapters(content.chapters);
-      setActiveBookId(book.id);
-      window.location.hash = `#read/${encodeURIComponent(book.id)}`;
+      setActiveBookId(bookId);
+      if (updateHash) {
+        const targetHash = `#read/${encodeURIComponent(bookId)}`;
+        if (window.location.hash !== targetHash) {
+          window.location.hash = targetHash;
+        }
+      }
     }
     setOpeningBook(false);
   }, []);
+
+  const handleOpenBook = useCallback(
+    async (book: Book) => {
+      await openBookById(book.id, true);
+    },
+    [openBookById]
+  );
 
   const handleBackToShelf = useCallback(() => {
     setActiveBookId(null);
@@ -164,19 +176,39 @@ export function App() {
     if (window.location.hash) {
       history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-  }, []);
+    void refreshLibrary();
+  }, [refreshLibrary]);
 
-  // Support browser back button from reader -> bookshelf
+  // Restore book directly when reloading or reopening a #read/<bookId> URL
+  const hasRestoredHashRef = React.useRef(false);
+  useEffect(() => {
+    if (!authSession || loading || hasRestoredHashRef.current) return;
+    hasRestoredHashRef.current = true;
+    const match = window.location.hash.match(/^#read\/(.+)$/);
+    if (match) {
+      const targetId = decodeURIComponent(match[1]);
+      if (books.some((b) => b.id === targetId)) {
+        void openBookById(targetId, false);
+      }
+    }
+  }, [authSession, loading, books, openBookById]);
+
+  // Support browser back/forward buttons between reader and bookshelf
   useEffect(() => {
     const onHashChange = () => {
-      if (!window.location.hash.startsWith('#read/')) {
+      const match = window.location.hash.match(/^#read\/(.+)$/);
+      if (!match) {
         setActiveBookId(null);
         setActiveChapters([]);
+        void refreshLibrary();
+      } else {
+        const targetId = decodeURIComponent(match[1]);
+        void openBookById(targetId, false);
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [refreshLibrary, openBookById]);
 
   // Private Local Login Gate
   if (!authSession) {
