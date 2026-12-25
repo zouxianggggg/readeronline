@@ -32,6 +32,9 @@ jobs:
         run: npm ci
 
       - name: Build production bundle
+        env:
+          VITE_AUTH_SALT: ${{ secrets.VITE_AUTH_SALT }}
+          VITE_AUTH_HASH: ${{ secrets.VITE_AUTH_HASH }}
         run: npm run build
 
       - name: Setup Pages

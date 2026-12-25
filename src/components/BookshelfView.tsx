@@ -19,7 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Book, BookContentRecord, ReaderThemeConfig } from '../types';
-import type { GitHubAuthSession } from '../utils/githubAuth';
+import type { LocalAuthSession } from '../utils/localAuth';
 import { BookCover } from './BookCover';
 import { ImportModal } from './ImportModal';
 import { BookEditModal } from './BookEditModal';
@@ -30,7 +30,7 @@ interface BookshelfViewProps {
   books: Book[];
   categories: string[];
   theme: ReaderThemeConfig;
-  authSession: GitHubAuthSession;
+  authSession: LocalAuthSession;
   onLogout: () => void;
   onOpenBook: (book: Book) => void;
   onImportBooks: (items: { book: Book; content: BookContentRecord }[]) => Promise<void>;
@@ -305,11 +305,11 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             </button>
             <button
               onClick={() => {
-                if (window.confirm(`确定退出 @${authSession.login} 并锁定书房吗？（本地书籍与进度不会丢失）`)) {
+                if (window.confirm(`确定退出「${authSession.username}」并锁定书房吗？（本地书籍与进度不会丢失）`)) {
                   onLogout();
                 }
               }}
-              title={`当前登录 @${authSession.login}，点击锁定并退出`}
+              title={`当前已登录：${authSession.username}，点击锁定书房`}
               className="flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs transition hover:opacity-80"
               style={{
                 background: theme.surface,
@@ -317,14 +317,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 color: theme.textMuted,
               }}
             >
-              {authSession.avatarUrl ? (
-                <img
-                  src={authSession.avatarUrl}
-                  alt={authSession.login}
-                  className="h-5 w-5 rounded-full object-cover"
-                />
-              ) : null}
               <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">锁定</span>
             </button>
           </div>
         </div>

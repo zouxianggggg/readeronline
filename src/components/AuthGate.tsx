@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
-  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,50 +10,61 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  User,
 } from 'lucide-react';
 import type { ReaderThemeConfig } from '../types';
 import {
-  ALLOWED_GITHUB_OWNER,
-  saveStoredSession,
-  verifyGitHubToken,
-  type GitHubAuthSession,
-} from '../utils/githubAuth';
+  getLockoutRemainingSeconds,
+  verifyLocalLogin,
+  type LocalAuthSession,
+} from '../utils/localAuth';
 
 interface AuthGateProps {
   theme: ReaderThemeConfig;
-  onAuthenticated: (session: GitHubAuthSession) => void;
+  onAuthenticated: (session: LocalAuthSession) => void;
   onToggleDarkMode: () => void;
 }
-
-const CREATE_TOKEN_URL =
-  'https://github.com/settings/personal-access-tokens/new?name=MoYun-Reader&description=MoYun+Reader+Private+Access';
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   theme,
   onAuthenticated,
   onToggleDarkMode,
 }) => {
-  const [token, setToken] = useState('');
-  const [showToken, setShowToken] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showGuide, setShowGuide] = useState(false);
+  const [lockSeconds, setLockSeconds] = useState(() =>
+    getLockoutRemainingSeconds()
+  );
+
+  useEffect(() => {
+    if (lockSeconds <= 0) return;
+    const t = setInterval(() => {
+      const rem = getLockoutRemainingSeconds();
+      setLockSeconds(rem);
+      if (rem <= 0) setError(null);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [lockSeconds]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockSeconds > 0) return;
     setError(null);
     setVerifying(true);
 
-    const res = await verifyGitHubToken(token, remember);
+    const res = await verifyLocalLogin(username, password, remember);
     setVerifying(false);
 
     if (!res.ok) {
       setError(res.message);
+      if (res.lockedSeconds) setLockSeconds(res.lockedSeconds);
       return;
     }
 
-    saveStoredSession(res.session);
     onAuthenticated(res.session);
   };
 
@@ -74,19 +84,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           color: theme.text,
         }}
       >
-        {theme.isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        {theme.isDark ? (
+          <Sun className="h-4 w-4" />
+        ) : (
+          <Moon className="h-4 w-4" />
+        )}
       </button>
 
       <div
-        className="animate-fade-up w-full max-w-md overflow-hidden rounded-3xl border shadow-2xl"
+        className="animate-fade-up w-full max-w-sm overflow-hidden rounded-3xl border shadow-2xl"
         style={{
           background: theme.surface,
           borderColor: theme.border,
         }}
       >
-        {/* Top literary header */}
+        {/* Brand Header */}
         <div
-          className="border-b px-6 pt-7 pb-6 text-center"
+          className="border-b px-6 pt-8 pb-6 text-center"
           style={{ borderColor: theme.border }}
         >
           <div
@@ -103,51 +117,79 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           >
             墨韵阅读 · 私人书房
           </h1>
-          <div className="mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+          <div
+            className="mt-2.5 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
             style={{ background: theme.accentSoft, color: theme.accent }}
           >
             <Lock className="h-3.5 w-3.5" />
-            <span>仅限 GitHub 账号 @{ALLOWED_GITHUB_OWNER} 访问</span>
+            <span>私人访问 · 请验证身份</span>
           </div>
         </div>
 
-        {/* Form */}
+        {/* Login Form */}
         <form onSubmit={handleSubmit} className="space-y-4 p-6">
           <div>
             <label
-              htmlFor="gh-pat-input"
-              className="mb-1.5 flex items-center justify-between text-xs font-medium"
+              htmlFor="moyun-username"
+              className="mb-1.5 block text-xs font-medium"
+              style={{ color: theme.textMuted }}
             >
-              <span className="flex items-center gap-1.5">
-                <KeyRound className="h-3.5 w-3.5" style={{ color: theme.accent }} />
-                GitHub Personal Access Token
-              </span>
-              <a
-                href={CREATE_TOKEN_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] hover:underline"
-                style={{ color: theme.accent }}
-              >
-                去 GitHub 创建
-                <ExternalLink className="h-3 w-3" />
-              </a>
+              账号
             </label>
-
             <div className="relative">
+              <User
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+                style={{ color: theme.textMuted }}
+              />
               <input
-                id="gh-pat-input"
-                type={showToken ? 'text' : 'password'}
-                value={token}
+                id="moyun-username"
+                name="username"
+                type="text"
+                autoComplete="username"
+                autoFocus
+                value={username}
                 onChange={(e) => {
-                  setToken(e.target.value);
+                  setUsername(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="github_pat_... 或 ghp_..."
-                autoComplete="current-password"
-                spellCheck={false}
+                placeholder="请输入私人账号"
                 required
-                className="w-full rounded-xl border py-2.5 pr-10 pl-3.5 font-mono text-xs outline-none transition focus:ring-2"
+                className="w-full rounded-xl border py-2.5 pr-3.5 pl-9 text-sm outline-none transition focus:ring-2"
+                style={{
+                  background: theme.surfaceMuted,
+                  borderColor: theme.border,
+                  color: theme.text,
+                }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="moyun-password"
+              className="mb-1.5 block text-xs font-medium"
+              style={{ color: theme.textMuted }}
+            >
+              密码
+            </label>
+            <div className="relative">
+              <KeyRound
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+                style={{ color: theme.textMuted }}
+              />
+              <input
+                id="moyun-password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="请输入访问密码"
+                required
+                className="w-full rounded-xl border py-2.5 pr-10 pl-9 text-sm outline-none transition focus:ring-2"
                 style={{
                   background: theme.surfaceMuted,
                   borderColor: error ? '#e11d48' : theme.border,
@@ -156,12 +198,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               />
               <button
                 type="button"
-                onClick={() => setShowToken((v) => !v)}
+                onClick={() => setShowPassword((v) => !v)}
                 className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-lg p-1 hover:opacity-75"
                 style={{ color: theme.textMuted }}
-                aria-label={showToken ? '隐藏 Token' : '显示 Token'}
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
               >
-                {showToken ? (
+                {showPassword ? (
                   <EyeOff className="h-4 w-4" />
                 ) : (
                   <Eye className="h-4 w-4" />
@@ -170,14 +212,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-xs select-none" style={{ color: theme.textMuted }}>
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs select-none"
+            style={{ color: theme.textMuted }}
+          >
             <input
               type="checkbox"
               checked={remember}
               onChange={(e) => setRemember(e.target.checked)}
               className="rounded accent-amber-700"
             />
-            <span>在此设备记住登录状态（开启后支持断网离线阅读）</span>
+            <span>在此设备保持登录（支持离线阅读）</span>
           </label>
 
           {error && (
@@ -189,76 +234,32 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
           <button
             type="submit"
-            disabled={verifying || !token.trim()}
+            disabled={verifying || lockSeconds > 0 || !username.trim() || !password}
             className="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
             style={{ background: theme.accent }}
           >
             {verifying ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                正在通过 GitHub 验证身份...
+                正在本地加密验证...
               </>
+            ) : lockSeconds > 0 ? (
+              <>已临时锁定（{lockSeconds}s）</>
             ) : (
               <>
                 <ShieldCheck className="h-4 w-4" />
-                验证身份并进入书房
+                登录进入书房
               </>
             )}
           </button>
-
-          {/* Compact Help Accordion */}
-          <div
-            className="rounded-xl border text-xs"
-            style={{ borderColor: theme.border, background: theme.surfaceMuted }}
-          >
-            <button
-              type="button"
-              onClick={() => setShowGuide((v) => !v)}
-              className="flex w-full items-center justify-between px-3.5 py-2.5 font-medium"
-              style={{ color: theme.textMuted }}
-            >
-              <span>如何获取最安全的只读 Token？（30 秒完成）</span>
-              <span>{showGuide ? '收起' : '展开'}</span>
-            </button>
-
-            {showGuide && (
-              <ol
-                className="list-decimal space-y-1.5 border-t px-7 py-3 text-[11px] leading-relaxed"
-                style={{ borderColor: theme.border, color: theme.textMuted }}
-              >
-                <li>
-                  点击上方{' '}
-                  <a
-                    href={CREATE_TOKEN_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline"
-                    style={{ color: theme.accent }}
-                  >
-                    去 GitHub 创建
-                  </a>
-                  （创建 Fine-grained personal access token）。
-                </li>
-                <li>
-                  <strong>仅用于登录验证时，保持默认「Public repositories (read-only)」、无需勾选任何额外权限</strong>，拉到最底部点击 <em>Generate token</em> 即可。
-                </li>
-                <li>
-                  （可选）如果以后想在「统计与备份」里启用<strong>私有仓库跨设备同步</strong>，再额外给你的私有数据仓库勾选 <em>Contents: Read and write</em> 权限。
-                </li>
-                <li>
-                  Token 仅保存在您本机浏览器用于向 <code className="rounded px-1" style={{ background: theme.surface }}>api.github.com</code> 验证身份，不会发往任何第三方服务器。
-                </li>
-              </ol>
-            )}
-          </div>
         </form>
       </div>
 
       <p
-        className="mt-5 max-w-md text-center text-[11px] leading-relaxed"
+        className="mt-5 max-w-sm text-center text-[11px] leading-relaxed"
         style={{ color: theme.textMuted }}
       >
-        隐私说明：您上传的小说与笔记完全存储在本地浏览器，不会上传至 GitHub 服务器。
+        所有小说、进度与鉴权校验均在您设备本地完成，不上传任何服务器。
       </p>
     </div>
   );

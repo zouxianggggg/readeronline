@@ -20,20 +20,18 @@ import {
   updateBookMeta,
 } from './utils/storage';
 import {
-  clearStoredSession,
-  loadStoredSession,
-  saveStoredSession,
-  verifyGitHubToken,
-  type GitHubAuthSession,
-} from './utils/githubAuth';
+  clearLocalSession,
+  loadLocalSession,
+  type LocalAuthSession,
+} from './utils/localAuth';
 import { createSampleBooks } from './utils/sampleBooks';
 import { AuthGate } from './components/AuthGate';
 import { BookshelfView } from './components/BookshelfView';
 import { ReaderView } from './components/reader/ReaderView';
 
 export function App() {
-  const [authSession, setAuthSession] = useState<GitHubAuthSession | null>(() =>
-    loadStoredSession()
+  const [authSession, setAuthSession] = useState<LocalAuthSession | null>(() =>
+    loadLocalSession()
   );
   const [books, setBooks] = useState<Book[]>([]);
   const [categories, setCategories] = useState<string[]>(() => loadCategories());
@@ -53,33 +51,6 @@ export function App() {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme.bg);
   }, [theme.bg]);
-
-  // Background re-verification of cached GitHub Token when online
-  // If token was revoked on GitHub (401) or wrong user, immediately lock back to AuthGate.
-  // If offline (NETWORK_ERROR), keep cached session working for offline PWA reading.
-  useEffect(() => {
-    if (!authSession) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    // Skip re-check if verified within the last 10 minutes
-    if (Date.now() - authSession.verifiedAt < 10 * 60 * 1000) return;
-
-    let active = true;
-    verifyGitHubToken(authSession.token, authSession.remember).then((res) => {
-      if (!active) return;
-      if (res.ok) {
-        saveStoredSession(res.session);
-        setAuthSession(res.session);
-      } else if (res.code === 'INVALID_TOKEN' || res.code === 'WRONG_USER') {
-        clearStoredSession();
-        setAuthSession(null);
-        setActiveBookId(null);
-        setActiveChapters([]);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [authSession]);
 
   const refreshLibrary = useCallback(async () => {
     const [allBooks, allRules] = await Promise.all([
@@ -126,7 +97,7 @@ export function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    clearStoredSession();
+    clearLocalSession();
     setAuthSession(null);
     setActiveBookId(null);
     setActiveChapters([]);
@@ -204,7 +175,7 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Private GitHub Auth Gate
+  // Private Local Login Gate
   if (!authSession) {
     return (
       <AuthGate

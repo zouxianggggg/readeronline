@@ -3,13 +3,13 @@ import {
   BarChart3,
   BookOpen,
   Clock,
-  CloudDownload,
-  CloudUpload,
+  Copy,
   Download,
   Flame,
-  Loader2,
+  KeyRound,
   NotebookPen,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
@@ -34,13 +34,13 @@ import {
   type BackupPayload,
 } from '../utils/storage';
 import {
-  loadSyncConfig,
-  pullBackupFromGitHubRepo,
-  pushBackupToGitHubRepo,
-  saveSyncConfig,
-  type GitHubAuthSession,
-  type GitHubSyncConfig,
-} from '../utils/githubAuth';
+  generateNewCredentialRecord,
+  hasDeviceCustomCredential,
+  resetDeviceCustomCredential,
+  saveDeviceCustomCredential,
+  type CredentialHashRecord,
+  type LocalAuthSession,
+} from '../utils/localAuth';
 import { generateId } from '../utils/parsers';
 
 interface StatsModalProps {
@@ -48,7 +48,7 @@ interface StatsModalProps {
   onClose: () => void;
   books: Book[];
   theme: ReaderThemeConfig;
-  authSession: GitHubAuthSession;
+  authSession: LocalAuthSession;
   onDataChanged: () => Promise<void>;
 }
 
@@ -95,8 +95,10 @@ export const StatsModal: React.FC<StatsModalProps> = ({
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [rules, setRules] = useState<ReplacementRule[]>([]);
   const [statusMessage, setStatusMessage] = useState('');
-  const [syncConfig, setSyncConfig] = useState<GitHubSyncConfig>(() => loadSyncConfig());
-  const [syncBusy, setSyncBusy] = useState(false);
+  const [newUser, setNewUser] = useState(authSession.username);
+  const [newPass, setNewPass] = useState('');
+  const [generatedCred, setGeneratedCred] = useState<CredentialHashRecord | null>(null);
+  const [hasCustomCred, setHasCustomCred] = useState(() => hasDeviceCustomCredential());
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   // New rule inputs
@@ -525,35 +527,34 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 
           {tab === 'backup' && (
             <div className="space-y-4 text-xs">
-              {/* Optional GitHub Private Repo Sync */}
+              {/* Local Account & Password Management */}
               <div
                 className="rounded-2xl border p-4"
                 style={{ borderColor: theme.border }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold">GitHub 私有仓库跨设备云同步（可选）</h3>
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                    <KeyRound className="h-4 w-4" style={{ color: theme.accent }} />
+                    私人访问密码管理
+                  </h3>
                   <span
                     className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                     style={{ background: theme.accentSoft, color: theme.accent }}
                   >
-                    @{authSession.login}
+                    当前账号：{authSession.username}
                   </span>
                 </div>
                 <p className="mt-1 leading-relaxed" style={{ color: theme.textMuted }}>
-                  可将阅读进度、书签、划线笔记、阅读统计与排版设置同步到你自己的<strong>私有 GitHub 仓库</strong>（不含小说本体）。需为当前登录 Token 授予目标仓库的 <code>Contents: Read and write</code> 权限。
+                  全站采用本地加盐 PBKDF2-SHA256 哈希校验（不存明文）。你可以在下方随时修改<strong>本设备的独立密码</strong>，或生成新的加密哈希填入 GitHub 仓库的 <code>Settings → Secrets → Actions</code>（<code>VITE_AUTH_SALT</code> 与 <code>VITE_AUTH_HASH</code>）以全局更换所有设备的密码。
                 </p>
 
-                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"
-                    value={syncConfig.repo}
-                    onChange={(e) => {
-                      const next = { ...syncConfig, repo: e.target.value };
-                      setSyncConfig(next);
-                      saveSyncConfig(next);
-                    }}
-                    placeholder="owner/private-repo"
-                    className="rounded-xl border px-3 py-2 font-mono text-xs outline-none sm:col-span-2"
+                    value={newUser}
+                    onChange={(e) => setNewUser(e.target.value)}
+                    placeholder="新账号名"
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
                     style={{
                       background: theme.surfaceMuted,
                       borderColor: theme.border,
@@ -561,15 +562,11 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                     }}
                   />
                   <input
-                    type="text"
-                    value={syncConfig.filePath}
-                    onChange={(e) => {
-                      const next = { ...syncConfig, filePath: e.target.value };
-                      setSyncConfig(next);
-                      saveSyncConfig(next);
-                    }}
-                    placeholder="moyun-backup.json"
-                    className="rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                    type="password"
+                    value={newPass}
+                    onChange={(e) => setNewPass(e.target.value)}
+                    placeholder="新密码（至少 6 位）"
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
                     style={{
                       background: theme.surfaceMuted,
                       borderColor: theme.border,
@@ -578,81 +575,73 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                   />
                 </div>
 
-                <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
-                    disabled={syncBusy}
+                    type="button"
                     onClick={async () => {
-                      setSyncBusy(true);
-                      setStatusMessage('');
-                      const payload = await exportMetadataBackup();
-                      const res = await pushBackupToGitHubRepo(
-                        authSession.token,
-                        syncConfig.repo,
-                        syncConfig.filePath,
-                        JSON.stringify(payload, null, 2)
-                      );
-                      setSyncBusy(false);
-                      if (res.ok) {
-                        const next = { ...syncConfig, lastSyncedAt: Date.now() };
-                        setSyncConfig(next);
-                        saveSyncConfig(next);
-                        setStatusMessage(`已成功上传同步到私有仓库 ${syncConfig.repo}/${syncConfig.filePath}。`);
-                      } else {
-                        setStatusMessage(res.message);
-                      }
-                    }}
-                    className="flex items-center gap-1.5 rounded-xl px-4 py-2 font-medium text-white hover:opacity-90 disabled:opacity-50"
-                    style={{ background: theme.accent }}
-                  >
-                    {syncBusy ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <CloudUpload className="h-4 w-4" />
-                    )}
-                    上传至私有仓库
-                  </button>
-
-                  <button
-                    disabled={syncBusy}
-                    onClick={async () => {
-                      setSyncBusy(true);
-                      setStatusMessage('');
-                      const res = await pullBackupFromGitHubRepo(
-                        authSession.token,
-                        syncConfig.repo,
-                        syncConfig.filePath
-                      );
-                      if (!res.ok) {
-                        setSyncBusy(false);
-                        setStatusMessage(res.message);
+                      if (!newUser.trim() || newPass.length < 6) {
+                        setStatusMessage('请输入账号名，且新密码至少 6 位。');
                         return;
                       }
-                      try {
-                        const parsed = JSON.parse(res.content) as BackupPayload;
-                        const imported = await importMetadataBackup(parsed);
-                        await onDataChanged();
-                        await loadData();
-                        setStatusMessage(
-                          `已从私有仓库拉取并恢复 ${imported.restoredItems} 条进度/书签/笔记记录。`
-                        );
-                      } catch {
-                        setStatusMessage('云端备份文件 JSON 格式无效。');
-                      }
-                      setSyncBusy(false);
+                      const rec = await generateNewCredentialRecord(newUser.trim(), newPass);
+                      saveDeviceCustomCredential(rec);
+                      setHasCustomCred(true);
+                      setGeneratedCred(rec);
+                      setNewPass('');
+                      setStatusMessage('已在本设备生效新账号密码！如需同步到其他设备，可复制下方哈希填入 GitHub Secrets。');
                     }}
-                    className="flex items-center gap-1.5 rounded-xl border px-4 py-2 font-medium hover:opacity-80 disabled:opacity-50"
-                    style={{ borderColor: theme.border, background: theme.surfaceMuted }}
+                    className="rounded-xl px-3.5 py-2 font-medium text-white hover:opacity-90"
+                    style={{ background: theme.accent }}
                   >
-                    <CloudDownload className="h-4 w-4" />
-                    从私有仓库拉取恢复
+                    保存本设备新密码并生成哈希
                   </button>
 
-                  {syncConfig.lastSyncedAt && (
-                    <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                      上次同步：{new Date(syncConfig.lastSyncedAt).toLocaleString('zh-CN')}
-                    </span>
+                  {hasCustomCred && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetDeviceCustomCredential();
+                        setHasCustomCred(false);
+                        setGeneratedCred(null);
+                        setStatusMessage('已恢复使用站点默认账号密码。');
+                      }}
+                      className="flex items-center gap-1 rounded-xl border px-3 py-2 hover:opacity-80"
+                      style={{ borderColor: theme.border, color: theme.textMuted }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      恢复默认密码
+                    </button>
                   )}
                 </div>
+
+                {generatedCred && (
+                  <div
+                    className="mt-3 space-y-1.5 rounded-xl border p-3 font-mono text-[11px]"
+                    style={{ borderColor: theme.border, background: theme.surfaceMuted }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans font-medium" style={{ color: theme.textMuted }}>
+                        全局同步用哈希（填入 GitHub Secrets 即可全设备生效）：
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(
+                            `VITE_AUTH_SALT=${generatedCred.salt}\nVITE_AUTH_HASH=${generatedCred.hash}`
+                          );
+                          setStatusMessage('已复制 SALT 与 HASH 到剪贴板。');
+                        }}
+                        className="flex items-center gap-1 font-sans hover:underline"
+                        style={{ color: theme.accent }}
+                      >
+                        <Copy className="h-3 w-3" />
+                        复制
+                      </button>
+                    </div>
+                    <p className="break-all">VITE_AUTH_SALT: {generatedCred.salt}</p>
+                    <p className="break-all">VITE_AUTH_HASH: {generatedCred.hash}</p>
+                  </div>
+                )}
               </div>
 
               <div
