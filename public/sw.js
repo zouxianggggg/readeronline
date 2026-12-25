@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moyun-reader-v3';
+const CACHE_NAME = 'moyun-reader-v4';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
