@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   Book,
   BookContentRecord,
@@ -19,20 +19,11 @@ import {
   saveSettings,
   updateBookMeta,
 } from './utils/storage';
-import {
-  clearLocalSession,
-  loadLocalSession,
-  type LocalAuthSession,
-} from './utils/localAuth';
 import { createSampleBooks } from './utils/sampleBooks';
-import { AuthGate } from './components/AuthGate';
 import { BookshelfView } from './components/BookshelfView';
 import { ReaderView } from './components/reader/ReaderView';
 
 export function App() {
-  const [authSession, setAuthSession] = useState<LocalAuthSession | null>(() =>
-    loadLocalSession()
-  );
   const [books, setBooks] = useState<Book[]>([]);
   const [categories, setCategories] = useState<string[]>(() => loadCategories());
   const [settings, setSettings] = useState<ReadingSettings>(() => loadSettings());
@@ -44,9 +35,9 @@ export function App() {
   const [activeChapters, setActiveChapters] = useState<Chapter[]>([]);
   const [openingBook, setOpeningBook] = useState(false);
 
-  const theme = READER_THEMES[settings.theme] || READER_THEMES.parchment;
+  const theme = READER_THEMES[settings.theme] || READER_THEMES.paper;
 
-  // Keep theme-color meta tag & document background in sync for iOS Safari chrome & bounce
+  // Sync Safari/browser chrome theme-color & document background seamlessly
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme.bg);
@@ -67,19 +58,14 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!authSession) {
-      setLoading(false);
-      return;
-    }
     let active = true;
-    setLoading(true);
-    refreshLibrary().then(() => {
+    void refreshLibrary().then(() => {
       if (active) setLoading(false);
     });
     return () => {
       active = false;
     };
-  }, [authSession, refreshLibrary]);
+  }, [refreshLibrary]);
 
   const handleChangeSettings = useCallback((patch: Partial<ReadingSettings>) => {
     setSettings((prev) => {
@@ -92,21 +78,11 @@ export function App() {
   const handleToggleDarkMode = useCallback(() => {
     setSettings((prev) => {
       const curTheme = READER_THEMES[prev.theme];
-      const nextTheme = curTheme.isDark ? 'parchment' : 'oled';
+      const nextTheme = curTheme.isDark ? 'paper' : 'oled';
       const next = { ...prev, theme: nextTheme as ReadingSettings['theme'] };
       saveSettings(next);
       return next;
     });
-  }, []);
-
-  const handleLogout = useCallback(() => {
-    clearLocalSession();
-    setAuthSession(null);
-    setActiveBookId(null);
-    setActiveChapters([]);
-    if (window.location.hash) {
-      history.replaceState(null, '', window.location.pathname + window.location.search);
-    }
   }, []);
 
   const handleImportBooks = useCallback(
@@ -180,9 +156,9 @@ export function App() {
   }, [refreshLibrary]);
 
   // Restore book directly when reloading or reopening a #read/<bookId> URL
-  const hasRestoredHashRef = React.useRef(false);
+  const hasRestoredHashRef = useRef(false);
   useEffect(() => {
-    if (!authSession || loading || hasRestoredHashRef.current) return;
+    if (loading || hasRestoredHashRef.current) return;
     hasRestoredHashRef.current = true;
     const match = window.location.hash.match(/^#read\/(.+)$/);
     if (match) {
@@ -191,7 +167,7 @@ export function App() {
         void openBookById(targetId, false);
       }
     }
-  }, [authSession, loading, books, openBookById]);
+  }, [loading, books, openBookById]);
 
   // Support browser back/forward buttons between reader and bookshelf
   useEffect(() => {
@@ -210,29 +186,18 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [refreshLibrary, openBookById]);
 
-  // Private Local Login Gate
-  if (!authSession) {
-    return (
-      <AuthGate
-        theme={theme}
-        onAuthenticated={(session) => setAuthSession(session)}
-        onToggleDarkMode={handleToggleDarkMode}
-      />
-    );
-  }
-
   if (loading || openingBook) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-center gap-3"
+        className="flex h-dvh w-full flex-col items-center justify-center gap-3.5"
         style={{ background: theme.bg, color: theme.text }}
       >
         <div
-          className="h-9 w-9 animate-spin rounded-full border-3 border-t-transparent"
-          style={{ borderColor: `${theme.accent}40`, borderTopColor: theme.accent }}
+          className="h-7 w-7 animate-spin rounded-full border-2 border-t-transparent"
+          style={{ borderColor: `${theme.text}28`, borderTopColor: theme.text }}
         />
-        <p className="text-xs" style={{ color: theme.textMuted }}>
-          {openingBook ? '正在载入书卷...' : '墨韵书房初始化中...'}
+        <p className="text-xs tracking-wide" style={{ color: theme.textMuted }}>
+          {openingBook ? '正在展开书卷…' : '正在进入墨韵书房…'}
         </p>
       </div>
     );
@@ -263,8 +228,6 @@ export function App() {
       books={books}
       categories={categories}
       theme={theme}
-      authSession={authSession}
-      onLogout={handleLogout}
       onOpenBook={handleOpenBook}
       onImportBooks={handleImportBooks}
       onUpdateBook={handleUpdateBook}

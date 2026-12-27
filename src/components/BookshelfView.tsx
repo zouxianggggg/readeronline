@@ -1,13 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
-  BookOpen,
   Check,
   CheckSquare,
   FolderPlus,
   LayoutGrid,
   List,
-  LogOut,
   Moon,
   MoreHorizontal,
   Pin,
@@ -19,7 +17,6 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Book, BookContentRecord, ReaderThemeConfig } from '../types';
-import type { LocalAuthSession } from '../utils/localAuth';
 import { BookCover } from './BookCover';
 import { ImportModal } from './ImportModal';
 import { BookEditModal } from './BookEditModal';
@@ -30,8 +27,6 @@ interface BookshelfViewProps {
   books: Book[];
   categories: string[];
   theme: ReaderThemeConfig;
-  authSession: LocalAuthSession;
-  onLogout: () => void;
   onOpenBook: (book: Book) => void;
   onImportBooks: (items: { book: Book; content: BookContentRecord }[]) => Promise<void>;
   onUpdateBook: (book: Book) => Promise<void>;
@@ -59,8 +54,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   books,
   categories,
   theme,
-  authSession,
-  onLogout,
   onOpenBook,
   onImportBooks,
   onUpdateBook,
@@ -170,9 +163,14 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     }
   };
 
+  const primaryBtnStyle = {
+    background: theme.isDark ? '#F5F5F7' : '#1D1D1F',
+    color: theme.isDark ? '#1D1D1F' : '#FFFFFF',
+  };
+
   return (
     <div
-      className="min-h-screen transition-colors duration-300"
+      className="min-h-dvh transition-colors duration-300"
       style={{ background: theme.bg, color: theme.text }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
@@ -188,157 +186,131 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       {/* Global Drag Overlay */}
       {globalDragging && (
         <div
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/55 backdrop-blur-xs"
+          className="apple-glass fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/35"
           onDragLeave={() => setGlobalDragging(false)}
           onDrop={handleGlobalDrop}
         >
           <div
-            className="flex flex-col items-center rounded-3xl border-2 border-dashed px-12 py-10 text-center"
+            className="animate-fade-up flex flex-col items-center rounded-3xl px-12 py-10 text-center shadow-2xl"
             style={{
               background: theme.surface,
-              borderColor: theme.accent,
               color: theme.text,
+              border: `1px solid ${theme.border}`,
             }}
           >
-            <Upload className="mb-3 h-10 w-10" style={{ color: theme.accent }} />
-            <p className="text-lg font-semibold">松开即可导入本地小说</p>
+            <Upload className="mb-3 h-9 w-9" style={{ color: theme.text }} />
+            <p className="text-base font-semibold">松开即可导入本地书籍</p>
             <p className="mt-1 text-xs" style={{ color: theme.textMuted }}>
-              支持 TXT · EPUB · Markdown · HTML，自动智能分章
+              支持 TXT · EPUB · Markdown · HTML
             </p>
           </div>
         </div>
       )}
 
-      {/* Top Navigation */}
+      {/* Apple-style Minimal Frosted Navigation Bar */}
       <header
-        className="sticky top-0 z-30 border-b backdrop-blur-md"
+        className="apple-glass sticky top-0 z-30 border-b"
         style={{
-          background: `${theme.bg}e8`,
+          background: theme.isDark
+            ? 'rgba(11, 11, 13, 0.78)'
+            : 'rgba(247, 246, 242, 0.82)',
           borderColor: theme.border,
+          paddingTop: 'env(safe-area-inset-top)',
         }}
       >
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl shadow-xs"
-              style={{ background: theme.accent, color: '#fff' }}
+        <div className="mx-auto flex h-15 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
+          {/* Refined Brand Wordmark */}
+          <div className="flex items-baseline gap-2.5">
+            <h1
+              className="text-xl font-semibold tracking-tight"
+              style={{
+                fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
+                letterSpacing: '-0.02em',
+              }}
             >
-              <BookOpen className="h-5 w-5" />
-            </div>
-            <div>
-              <h1
-                className="text-base font-bold tracking-wide sm:text-lg"
-                style={{
-                  fontFamily: '"Songti SC", "Noto Serif SC", Georgia, serif',
-                }}
-              >
-                墨韵阅读
-              </h1>
-              <p
-                className="hidden text-[11px] sm:block"
-                style={{ color: theme.textMuted }}
-              >
-                私人沉浸式小说书房
-              </p>
-            </div>
+              墨韵
+            </h1>
+            <span
+              className="hidden text-xs tracking-wide sm:inline"
+              style={{ color: theme.textMuted }}
+            >
+              私人书房
+            </span>
           </div>
 
-          {/* Search */}
-          <div className="relative hidden max-w-sm flex-1 md:block">
+          {/* Soft Borderless Search Pill */}
+          <div className="relative hidden max-w-xs flex-1 md:block">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2"
               style={{ color: theme.textMuted }}
             />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索书架中的书名或作者..."
-              className="w-full rounded-xl border py-2 pr-3 pl-9 text-xs outline-none transition focus:ring-2"
+              placeholder="搜索书名或作者"
+              className="w-full rounded-full py-2 pr-4 pl-9 text-xs outline-none transition"
               style={{
-                background: theme.surface,
-                borderColor: theme.border,
+                background: theme.isDark
+                  ? 'rgba(255,255,255,0.07)'
+                  : 'rgba(29,29,31,0.055)',
                 color: theme.text,
               }}
             />
           </div>
 
-          {/* Actions */}
-          <div className="flex items-center gap-2">
+          {/* Clean Icon Actions + Primary Pill */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               onClick={onToggleDarkMode}
-              title={theme.isDark ? '切换护眼日间模式' : '切换夜间模式'}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border transition hover:opacity-80"
-              style={{
-                background: theme.surface,
-                borderColor: theme.border,
-                color: theme.text,
-              }}
+              title={theme.isDark ? '切换日间模式' : '切换夜间模式'}
+              className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: theme.textMuted }}
             >
               {theme.isDark ? (
-                <Sun className="h-4 w-4" />
+                <Sun className="h-[18px] w-[18px]" />
               ) : (
-                <Moon className="h-4 w-4" />
+                <Moon className="h-[18px] w-[18px]" />
               )}
             </button>
+
             <button
               onClick={() => setStatsOpen(true)}
-              title="阅读统计与数据备份"
-              className="flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition hover:opacity-80"
-              style={{
-                background: theme.surface,
-                borderColor: theme.border,
-                color: theme.text,
-              }}
+              title="阅读洞察与设置"
+              className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: theme.textMuted }}
             >
-              <BarChart3 className="h-4 w-4" style={{ color: theme.accent }} />
-              <span className="hidden sm:inline">统计与备份</span>
+              <BarChart3 className="h-[18px] w-[18px]" />
             </button>
+
             <button
               onClick={() => setImportOpen(true)}
-              className="flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-white shadow-xs transition hover:opacity-90"
-              style={{ background: theme.accent }}
+              className="ml-1 flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-medium transition hover:opacity-90 active:scale-[0.97]"
+              style={primaryBtnStyle}
             >
-              <Plus className="h-4 w-4" />
-              <span>导入小说</span>
-            </button>
-            <button
-              onClick={() => {
-                if (window.confirm(`确定退出「${authSession.username}」并锁定书房吗？（本地书籍与进度不会丢失）`)) {
-                  onLogout();
-                }
-              }}
-              title={`当前已登录：${authSession.username}，点击锁定书房`}
-              className="flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs transition hover:opacity-80"
-              style={{
-                background: theme.surface,
-                borderColor: theme.border,
-                color: theme.textMuted,
-              }}
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">锁定</span>
+              <Plus className="h-3.5 w-3.5" />
+              <span>导入</span>
             </button>
           </div>
         </div>
 
-        {/* Mobile Search */}
-        <div className="px-4 pb-3 md:hidden">
+        {/* Mobile Search Pill */}
+        <div className="px-5 pb-3 md:hidden">
           <div className="relative">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2"
               style={{ color: theme.textMuted }}
             />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索书名或作者..."
-              className="w-full rounded-xl border py-2 pr-3 pl-9 text-xs outline-none"
+              placeholder="搜索书名或作者"
+              className="w-full rounded-full py-2 pr-4 pl-9 text-sm outline-none"
               style={{
-                background: theme.surface,
-                borderColor: theme.border,
+                background: theme.isDark
+                  ? 'rgba(255,255,255,0.07)'
+                  : 'rgba(29,29,31,0.055)',
                 color: theme.text,
               }}
             />
@@ -346,104 +318,232 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-        {/* Continue Reading Hero Card */}
+      <main className="mx-auto max-w-6xl space-y-12 px-5 pt-8 pb-20 sm:px-8 sm:pt-10">
+        {/* Reading Now — Apple Books Editorial Hero */}
         {recentBook && !searchQuery && (
-          <section
-            className="relative overflow-hidden rounded-2xl border p-4 sm:p-6"
-            style={{
-              background: theme.surface,
-              borderColor: theme.border,
-            }}
-          >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-6">
-              <div
-                className="w-24 shrink-0 cursor-pointer sm:w-28"
-                onClick={() => onOpenBook(recentBook)}
+          <section className="space-y-4">
+            <div className="flex items-baseline justify-between">
+              <h2
+                className="text-xs font-medium tracking-[0.14em] uppercase"
+                style={{ color: theme.textMuted }}
               >
-                <BookCover book={recentBook} size="sm" />
-              </div>
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                    style={{
-                      background: theme.accentSoft,
-                      color: theme.accent,
-                    }}
-                  >
-                    最近阅读
-                  </span>
-                  <span className="text-xs" style={{ color: theme.textMuted }}>
-                    {formatRelativeTime(recentBook.lastReadAt)} · 共{' '}
-                    {recentBook.totalChapters} 章 ·{' '}
-                    {(recentBook.totalChars / 10000).toFixed(1)} 万字
-                  </span>
-                </div>
+                正在阅读
+              </h2>
+              <span
+                className="tabular-nums text-xs"
+                style={{ color: theme.textMuted }}
+              >
+                {formatRelativeTime(recentBook.lastReadAt)}
+              </span>
+            </div>
 
-                <h2
-                  className="cursor-pointer truncate text-lg font-bold sm:text-xl"
-                  style={{
-                    fontFamily: '"Songti SC", "Noto Serif SC", Georgia, serif',
-                  }}
+            <div
+              className={`relative overflow-hidden rounded-[28px] p-6 sm:p-8 ${
+                theme.isDark ? 'editorial-card-dark' : 'editorial-card'
+              }`}
+              style={{
+                background: theme.surface,
+                border: `0.5px solid ${theme.border}`,
+              }}
+            >
+              <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:gap-9">
+                <div
+                  className="mx-auto w-28 shrink-0 cursor-pointer sm:mx-0 sm:w-32"
                   onClick={() => onOpenBook(recentBook)}
                 >
-                  {recentBook.title}
-                </h2>
-                <p className="text-xs" style={{ color: theme.textMuted }}>
-                  {recentBook.author} · {recentBook.category}
-                </p>
-                <p
-                  className="line-clamp-2 text-xs leading-relaxed"
-                  style={{ color: theme.textMuted }}
-                >
-                  {recentBook.description}
-                </p>
+                  <BookCover book={recentBook} size="md" />
+                </div>
 
-                {/* Progress bar */}
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <div className="min-w-[140px] flex-1">
-                    <div
-                      className="mb-1 flex justify-between text-[11px]"
-                      style={{ color: theme.textMuted }}
-                    >
-                      <span>
-                        已读至第 {recentBook.currentChapterIndex + 1} /{' '}
-                        {recentBook.totalChapters} 章
-                      </span>
-                      <span>{recentBook.overallProgress.toFixed(1)}%</span>
-                    </div>
-                    <div
-                      className="h-1.5 overflow-hidden rounded-full"
-                      style={{ background: theme.surfaceMuted }}
-                    >
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{
-                          width: `${Math.max(2, recentBook.overallProgress)}%`,
-                          background: theme.accent,
-                        }}
-                      />
-                    </div>
-                  </div>
-                  <button
+                <div className="min-w-0 flex-1 text-center sm:text-left">
+                  <p className="text-xs" style={{ color: theme.textMuted }}>
+                    {recentBook.author} · {recentBook.category}
+                  </p>
+                  <h3
                     onClick={() => onOpenBook(recentBook)}
-                    className="shrink-0 rounded-xl px-5 py-2.5 text-xs font-medium text-white shadow-xs transition hover:opacity-90"
-                    style={{ background: theme.accent }}
+                    className="mt-1.5 cursor-pointer text-2xl font-semibold tracking-tight transition hover:opacity-75 sm:text-[28px]"
+                    style={{
+                      fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
+                      letterSpacing: '-0.02em',
+                    }}
                   >
-                    {recentBook.overallProgress > 0 ? '继续阅读' : '开始阅读'}
-                  </button>
+                    {recentBook.title}
+                  </h3>
+                  <p
+                    className="mt-2.5 line-clamp-2 max-w-2xl text-xs leading-relaxed sm:text-[13px]"
+                    style={{ color: theme.textMuted }}
+                  >
+                    {recentBook.description}
+                  </p>
+
+                  {/* Hairline progress + sleek CTA */}
+                  <div className="mt-6 flex flex-col items-center gap-4 sm:flex-row sm:items-center">
+                    <div className="w-full max-w-xs space-y-1.5">
+                      <div
+                        className="tabular-nums flex justify-between text-[11px]"
+                        style={{ color: theme.textMuted }}
+                      >
+                        <span>
+                          第 {recentBook.currentChapterIndex + 1} /{' '}
+                          {recentBook.totalChapters} 章
+                        </span>
+                        <span className="font-medium" style={{ color: theme.text }}>
+                          {recentBook.overallProgress.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div
+                        className="h-[3px] overflow-hidden rounded-full"
+                        style={{ background: theme.surfaceMuted }}
+                      >
+                        <div
+                          className="h-full rounded-full transition-all duration-500"
+                          style={{
+                            width: `${Math.max(2, recentBook.overallProgress)}%`,
+                            background: theme.accent,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => onOpenBook(recentBook)}
+                      className="w-full shrink-0 rounded-full px-7 py-2.5 text-xs font-medium transition hover:opacity-90 active:scale-[0.98] sm:ml-auto sm:w-auto"
+                      style={primaryBtnStyle}
+                    >
+                      {recentBook.overallProgress > 0 ? '继续阅读' : '开始阅读'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
           </section>
         )}
 
-        {/* Shelf Categories & Toolbar */}
-        <section className="space-y-3">
-          {/* Categories horizontal bar */}
-          <div className="flex items-center gap-2">
-            <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+        {/* Library Section */}
+        <section className="space-y-6">
+          {/* Section Title + Minimal Underline Category Strip */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2
+                  className="text-2xl font-semibold tracking-tight"
+                  style={{
+                    fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
+                    letterSpacing: '-0.02em',
+                  }}
+                >
+                  我的书库
+                </h2>
+              </div>
+
+              {/* Quiet segmented controls */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div
+                  className="inline-flex rounded-full p-0.5"
+                  style={{
+                    background: theme.isDark
+                      ? 'rgba(255,255,255,0.06)'
+                      : 'rgba(29,29,31,0.05)',
+                  }}
+                >
+                  {(
+                    [
+                      ['all', '全部'],
+                      ['reading', '在读'],
+                      ['finished', '读完'],
+                    ] as [StatusFilter, string][]
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      onClick={() => setStatusFilter(k)}
+                      className="rounded-full px-3 py-1 text-[11px] font-medium transition"
+                      style={{
+                        background:
+                          statusFilter === k ? theme.surface : 'transparent',
+                        color: statusFilter === k ? theme.text : theme.textMuted,
+                        boxShadow:
+                          statusFilter === k
+                            ? '0 1px 3px rgba(0,0,0,0.08)'
+                            : 'none',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortKey)}
+                  className="rounded-full px-3 py-1.5 text-[11px] font-medium outline-none"
+                  style={{
+                    background: theme.isDark
+                      ? 'rgba(255,255,255,0.06)'
+                      : 'rgba(29,29,31,0.05)',
+                    color: theme.text,
+                  }}
+                >
+                  <option value="lastRead" style={{ color: '#111' }}>
+                    最近阅读
+                  </option>
+                  <option value="addedAt" style={{ color: '#111' }}>
+                    最近加入
+                  </option>
+                  <option value="progress" style={{ color: '#111' }}>
+                    阅读进度
+                  </option>
+                  <option value="title" style={{ color: '#111' }}>
+                    书名排序
+                  </option>
+                </select>
+
+                <button
+                  onClick={() =>
+                    setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))
+                  }
+                  className="flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-75"
+                  style={{
+                    background: theme.isDark
+                      ? 'rgba(255,255,255,0.06)'
+                      : 'rgba(29,29,31,0.05)',
+                    color: theme.textMuted,
+                  }}
+                  title={viewMode === 'grid' ? '切换列表视图' : '切换封面视图'}
+                >
+                  {viewMode === 'grid' ? (
+                    <List className="h-3.5 w-3.5" />
+                  ) : (
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  )}
+                </button>
+
+                {books.length > 0 && (
+                  <button
+                    onClick={() => {
+                      setManageMode((v) => !v);
+                      setSelectedIds(new Set());
+                    }}
+                    className="flex h-7 items-center gap-1 rounded-full px-3 text-[11px] font-medium transition"
+                    style={{
+                      background: manageMode
+                        ? primaryBtnStyle.background
+                        : theme.isDark
+                          ? 'rgba(255,255,255,0.06)'
+                          : 'rgba(29,29,31,0.05)',
+                      color: manageMode ? primaryBtnStyle.color : theme.textMuted,
+                    }}
+                  >
+                    <CheckSquare className="h-3 w-3" />
+                    <span>{manageMode ? '完成' : '整理'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Minimal Underline Categories */}
+            <div
+              className="no-scrollbar flex items-center gap-6 overflow-x-auto border-b"
+              style={{ borderColor: theme.border }}
+            >
               {['全部', ...categories].map((cat) => {
                 const active = selectedCategory === cat;
                 const count =
@@ -454,15 +554,21 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   <button
                     key={cat}
                     onClick={() => setSelectedCategory(cat)}
-                    className="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition"
+                    className="relative shrink-0 pb-3 text-xs font-medium transition"
                     style={{
-                      background: active ? theme.accent : theme.surface,
-                      color: active ? '#fff' : theme.textMuted,
-                      border: `1px solid ${active ? theme.accent : theme.border}`,
+                      color: active ? theme.text : theme.textMuted,
                     }}
                   >
-                    {cat}
-                    <span className="ml-1 opacity-75">{count}</span>
+                    <span>{cat}</span>
+                    <span className="tabular-nums ml-1.5 text-[10px] opacity-60">
+                      {count}
+                    </span>
+                    {active && (
+                      <span
+                        className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
+                        style={{ background: theme.text }}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -478,7 +584,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     setNewCatName('');
                     setAddingCat(false);
                   }}
-                  className="flex shrink-0 items-center gap-1"
+                  className="shrink-0 pb-2"
                 >
                   <input
                     autoFocus
@@ -486,11 +592,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     value={newCatName}
                     onChange={(e) => setNewCatName(e.target.value)}
                     onBlur={() => setAddingCat(false)}
-                    placeholder="分组名..."
-                    className="w-24 rounded-full border px-2.5 py-1 text-xs outline-none"
+                    placeholder="新分组…"
+                    className="w-24 rounded-full px-3 py-1 text-xs outline-none"
                     style={{
-                      background: theme.surface,
-                      borderColor: theme.accent,
+                      background: theme.surfaceMuted,
                       color: theme.text,
                     }}
                   />
@@ -498,105 +603,11 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
               ) : (
                 <button
                   onClick={() => setAddingCat(true)}
-                  className="flex shrink-0 items-center gap-1 rounded-full border border-dashed px-3 py-1.5 text-xs transition hover:opacity-80"
-                  style={{ borderColor: theme.border, color: theme.textMuted }}
+                  className="flex shrink-0 items-center gap-1 pb-3 text-xs transition hover:opacity-80"
+                  style={{ color: theme.textMuted }}
                 >
                   <FolderPlus className="h-3.5 w-3.5" />
-                  新建分组
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Filter + Sort + View mode */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-1.5">
-              {(
-                [
-                  ['all', '全部状态'],
-                  ['reading', '正在读'],
-                  ['finished', '已读完'],
-                ] as [StatusFilter, string][]
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  onClick={() => setStatusFilter(k)}
-                  className="rounded-lg px-2.5 py-1 transition"
-                  style={{
-                    background:
-                      statusFilter === k ? theme.accentSoft : 'transparent',
-                    color:
-                      statusFilter === k ? theme.accent : theme.textMuted,
-                    fontWeight: statusFilter === k ? 600 : 400,
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortKey)}
-                className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
-                style={{
-                  background: theme.surface,
-                  borderColor: theme.border,
-                  color: theme.text,
-                }}
-              >
-                <option value="lastRead">按最近阅读</option>
-                <option value="addedAt">按加入时间</option>
-                <option value="progress">按阅读进度</option>
-                <option value="title">按书名排序</option>
-              </select>
-
-              <div
-                className="flex overflow-hidden rounded-lg border"
-                style={{ borderColor: theme.border, background: theme.surface }}
-              >
-                <button
-                  onClick={() => setViewMode('grid')}
-                  className="p-1.5 transition"
-                  style={{
-                    background:
-                      viewMode === 'grid' ? theme.accentSoft : 'transparent',
-                    color: viewMode === 'grid' ? theme.accent : theme.textMuted,
-                  }}
-                  title="封面视图"
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => setViewMode('list')}
-                  className="p-1.5 transition"
-                  style={{
-                    background:
-                      viewMode === 'list' ? theme.accentSoft : 'transparent',
-                    color: viewMode === 'list' ? theme.accent : theme.textMuted,
-                  }}
-                  title="列表视图"
-                >
-                  <List className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {books.length > 0 && (
-                <button
-                  onClick={() => {
-                    setManageMode((v) => !v);
-                    setSelectedIds(new Set());
-                  }}
-                  className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5 transition"
-                  style={{
-                    background: manageMode ? theme.accentSoft : theme.surface,
-                    borderColor: manageMode ? theme.accent : theme.border,
-                    color: manageMode ? theme.accent : theme.textMuted,
-                  }}
-                >
-                  <CheckSquare className="h-3.5 w-3.5" />
-                  <span>{manageMode ? '完成' : '批量管理'}</span>
+                  <span>新建分组</span>
                 </button>
               )}
             </div>
@@ -605,22 +616,22 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           {/* Batch Action Bar */}
           {manageMode && (
             <div
-              className="animate-fade-up flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs"
+              className="animate-fade-up flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-xs"
               style={{
                 background: theme.surface,
-                borderColor: theme.accent,
+                border: `0.5px solid ${theme.border}`,
               }}
             >
               <span>
-                已选择 <strong>{selectedIds.size}</strong> 本书籍
+                已选 <strong className="tabular-nums">{selectedIds.size}</strong> 本
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() =>
                     setSelectedIds(new Set(filteredBooks.map((b) => b.id)))
                   }
-                  className="rounded-lg border px-2.5 py-1 hover:opacity-80"
-                  style={{ borderColor: theme.border }}
+                  className="rounded-full px-3 py-1 text-[11px] hover:opacity-75"
+                  style={{ background: theme.surfaceMuted }}
                 >
                   全选
                 </button>
@@ -633,18 +644,17 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     }
                   }}
                   disabled={selectedIds.size === 0}
-                  className="rounded-lg border px-2.5 py-1 outline-none disabled:opacity-40"
+                  className="rounded-full px-3 py-1 text-[11px] outline-none disabled:opacity-40"
                   style={{
                     background: theme.surfaceMuted,
-                    borderColor: theme.border,
                     color: theme.text,
                   }}
                 >
-                  <option value="" disabled>
-                    移动到分组...
+                  <option value="" disabled style={{ color: '#111' }}>
+                    移动分组…
                   </option>
                   {categories.map((c) => (
-                    <option key={c} value={c}>
+                    <option key={c} value={c} style={{ color: '#111' }}>
                       {c}
                     </option>
                   ))}
@@ -652,125 +662,241 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 <button
                   onClick={handleBatchDelete}
                   disabled={selectedIds.size === 0}
-                  className="flex items-center gap-1 rounded-lg bg-rose-500 px-3 py-1 font-medium text-white disabled:opacity-40"
+                  className="flex items-center gap-1 rounded-full bg-rose-500 px-3.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  批量删除
+                  <Trash2 className="h-3 w-3" />
+                  删除
                 </button>
               </div>
             </div>
           )}
-        </section>
 
-        {/* Books Grid / List / Empty State */}
-        {books.length === 0 ? (
-          <section
-            className="flex flex-col items-center justify-center rounded-3xl border border-dashed px-6 py-16 text-center"
-            style={{
-              background: theme.surface,
-              borderColor: theme.border,
-            }}
-          >
+          {/* Books Gallery / List / Empty State */}
+          {books.length === 0 ? (
             <div
-              className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl"
-              style={{ background: theme.accentSoft, color: theme.accent }}
-            >
-              <BookOpen className="h-8 w-8" />
-            </div>
-            <h2
-              className="text-xl font-bold"
+              className={`flex flex-col items-center justify-center rounded-[28px] px-6 py-20 text-center ${
+                theme.isDark ? 'editorial-card-dark' : 'editorial-card'
+              }`}
               style={{
-                fontFamily: '"Songti SC", "Noto Serif SC", Georgia, serif',
+                background: theme.surface,
+                border: `0.5px solid ${theme.border}`,
               }}
             >
-              欢迎来到墨韵阅读书房
-            </h2>
-            <p
-              className="mt-2 max-w-md text-xs leading-relaxed sm:text-sm"
+              <h3
+                className="text-2xl font-semibold tracking-tight"
+                style={{
+                  fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
+                }}
+              >
+                开启你的私人藏书阁
+              </h3>
+              <p
+                className="mt-2.5 max-w-md text-xs leading-relaxed sm:text-sm"
+                style={{ color: theme.textMuted }}
+              >
+                拖入或上传本地 TXT、EPUB、Markdown 小说文件，畅享跟手满屏翻页、护眼纸张主题、划线批注与跨设备云同步。
+              </p>
+              <div className="mt-7 flex flex-wrap justify-center gap-3">
+                <button
+                  onClick={() => setImportOpen(true)}
+                  className="flex items-center gap-2 rounded-full px-7 py-3 text-xs font-medium transition hover:opacity-90 active:scale-[0.98]"
+                  style={primaryBtnStyle}
+                >
+                  <Upload className="h-4 w-4" />
+                  <span>上传本地小说</span>
+                </button>
+                <button
+                  disabled={loadingSamples}
+                  onClick={async () => {
+                    setLoadingSamples(true);
+                    await onLoadSamples();
+                    setLoadingSamples(false);
+                  }}
+                  className="flex items-center gap-2 rounded-full px-6 py-3 text-xs font-medium transition hover:opacity-80"
+                  style={{
+                    background: theme.surfaceMuted,
+                    color: theme.text,
+                  }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>
+                    {loadingSamples ? '正在载入…' : '导入两本示例小说'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : filteredBooks.length === 0 ? (
+            <div
+              className="py-20 text-center text-sm"
               style={{ color: theme.textMuted }}
             >
-              上传您本地的 <strong>TXT / EPUB / Markdown / HTML</strong> 小说文件，即刻享受智能分章、多款护眼主题、仿真分页、听书朗读、划线想法与金句卡片等旗舰级阅读体验。
-            </p>
-            <div className="mt-6 flex flex-wrap justify-center gap-3">
-              <button
-                onClick={() => setImportOpen(true)}
-                className="flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
-                style={{ background: theme.accent }}
-              >
-                <Upload className="h-4 w-4" />
-                上传我的小说
-              </button>
-              <button
-                disabled={loadingSamples}
-                onClick={async () => {
-                  setLoadingSamples(true);
-                  await onLoadSamples();
-                  setLoadingSamples(false);
-                }}
-                className="flex items-center gap-2 rounded-xl border px-5 py-3 text-sm font-medium transition hover:opacity-80"
-                style={{
-                  borderColor: theme.border,
-                  background: theme.surfaceMuted,
-                }}
-              >
-                <Sparkles className="h-4 w-4" style={{ color: theme.accent }} />
-                {loadingSamples ? '正在导入样书...' : '一键导入内置体验样书'}
-              </button>
+              当前筛选下暂无书籍
             </div>
-          </section>
-        ) : filteredBooks.length === 0 ? (
-          <div
-            className="rounded-2xl border py-14 text-center text-sm"
-            style={{
-              background: theme.surface,
-              borderColor: theme.border,
-              color: theme.textMuted,
-            }}
-          >
-            当前筛选条件下暂无书籍
-          </div>
-        ) : viewMode === 'grid' ? (
-          <section className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-6">
-            {filteredBooks.map((book) => {
-              const selected = selectedIds.has(book.id);
-              return (
-                <div
-                  key={book.id}
-                  className="group relative flex flex-col"
+          ) : viewMode === 'grid' ? (
+            <div className="grid grid-cols-2 gap-x-5 gap-y-9 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-x-7 sm:gap-y-11">
+              {filteredBooks.map((book) => {
+                const selected = selectedIds.has(book.id);
+                return (
+                  <article key={book.id} className="group flex flex-col">
+                    <div
+                      className="relative cursor-pointer"
+                      onClick={() =>
+                        manageMode ? toggleSelect(book.id) : onOpenBook(book)
+                      }
+                    >
+                      <BookCover book={book} />
+
+                      {book.pinned && !manageMode && (
+                        <span
+                          className="apple-glass absolute top-2.5 left-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/45 text-white"
+                          title="已置顶"
+                        >
+                          <Pin className="h-3 w-3" />
+                        </span>
+                      )}
+
+                      {manageMode && (
+                        <div
+                          className="absolute top-2.5 left-2.5 flex h-6 w-6 items-center justify-center rounded-full border-2 transition"
+                          style={{
+                            background: selected
+                              ? primaryBtnStyle.background
+                              : 'rgba(0,0,0,0.35)',
+                            borderColor: selected
+                              ? primaryBtnStyle.background
+                              : '#fff',
+                            color: primaryBtnStyle.color,
+                          }}
+                        >
+                          {selected && <Check className="h-3.5 w-3.5" />}
+                        </div>
+                      )}
+
+                      {!manageMode && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingBook(book);
+                          }}
+                          title="书籍信息与设置"
+                          className="apple-glass absolute right-2.5 bottom-3 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white opacity-0 transition group-hover:opacity-100 hover:bg-black/65 max-sm:opacity-85"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-3 space-y-0.5 px-0.5">
+                      <h3
+                        onClick={() =>
+                          manageMode ? toggleSelect(book.id) : onOpenBook(book)
+                        }
+                        className="cursor-pointer truncate text-[13px] font-medium tracking-tight transition hover:opacity-75"
+                      >
+                        {book.title}
+                      </h3>
+                      <div
+                        className="flex items-center justify-between text-[11px]"
+                        style={{ color: theme.textMuted }}
+                      >
+                        <span className="truncate">{book.author}</span>
+                        <span className="tabular-nums shrink-0 pl-2">
+                          {book.overallProgress > 0
+                            ? `${book.overallProgress.toFixed(0)}%`
+                            : '未读'}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+
+              {/* Minimal Add Tile */}
+              {!manageMode && (
+                <button
+                  onClick={() => setImportOpen(true)}
+                  className="flex aspect-[2/3] flex-col items-center justify-center rounded-[4px_10px_10px_4px] border border-dashed p-4 text-center transition hover:opacity-80"
+                  style={{
+                    borderColor: theme.border,
+                    background: theme.isDark
+                      ? 'rgba(255,255,255,0.02)'
+                      : 'rgba(29,29,31,0.02)',
+                    color: theme.textMuted,
+                  }}
                 >
+                  <Plus className="mb-2 h-6 w-6 opacity-70" />
+                  <span className="text-xs font-medium">添加书籍</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            /* Refined Editorial List View */
+            <div
+              className="divide-y overflow-hidden rounded-3xl"
+              style={{
+                background: theme.surface,
+                border: `0.5px solid ${theme.border}`,
+                borderColor: theme.border,
+              }}
+            >
+              {filteredBooks.map((book) => {
+                const selected = selectedIds.has(book.id);
+                return (
                   <div
-                    className="relative cursor-pointer"
+                    key={book.id}
                     onClick={() =>
                       manageMode ? toggleSelect(book.id) : onOpenBook(book)
                     }
+                    className="flex cursor-pointer items-center gap-4 px-5 py-4 transition hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
+                    style={{ borderColor: theme.border }}
                   >
-                    <BookCover book={book} />
-
-                    {/* Pinned indicator */}
-                    {book.pinned && !manageMode && (
-                      <span
-                        className="absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-amber-300 backdrop-blur-xs"
-                        title="已置顶"
-                      >
-                        <Pin className="h-3 w-3" />
-                      </span>
-                    )}
-
-                    {/* Manage checkbox */}
                     {manageMode && (
                       <div
-                        className="absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-full border-2 transition"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border"
                         style={{
-                          background: selected ? theme.accent : 'rgba(0,0,0,0.45)',
-                          borderColor: selected ? theme.accent : '#fff',
-                          color: '#fff',
+                          background: selected
+                            ? primaryBtnStyle.background
+                            : 'transparent',
+                          borderColor: selected
+                            ? primaryBtnStyle.background
+                            : theme.border,
+                          color: primaryBtnStyle.color,
                         }}
                       >
-                        {selected && <Check className="h-3.5 w-3.5" />}
+                        {selected && <Check className="h-3 w-3" />}
                       </div>
                     )}
-
-                    {/* Quick edit button */}
+                    <div className="w-11 shrink-0">
+                      <BookCover book={book} size="sm" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        {book.pinned && (
+                          <Pin className="h-3 w-3 shrink-0 opacity-70" />
+                        )}
+                        <h3 className="truncate text-sm font-medium">
+                          {book.title}
+                        </h3>
+                      </div>
+                      <p
+                        className="mt-0.5 truncate text-xs"
+                        style={{ color: theme.textMuted }}
+                      >
+                        {book.author} · {book.category} · {book.totalChapters} 章
+                      </p>
+                    </div>
+                    <div className="tabular-nums hidden shrink-0 flex-col items-end gap-0.5 sm:flex">
+                      <span className="text-xs font-medium">
+                        {book.overallProgress.toFixed(1)}%
+                      </span>
+                      <span
+                        className="text-[11px]"
+                        style={{ color: theme.textMuted }}
+                      >
+                        {formatRelativeTime(book.lastReadAt)}
+                      </span>
+                    </div>
                     {!manageMode && (
                       <button
                         type="button"
@@ -778,147 +904,25 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                           e.stopPropagation();
                           setEditingBook(book);
                         }}
-                        title="书籍信息与设置"
-                        className="absolute right-2 bottom-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100 hover:bg-black/75 sm:opacity-0 max-sm:opacity-90"
+                        className="rounded-full p-2 transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.textMuted }}
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                     )}
                   </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
-                  {/* Book meta below cover */}
-                  <div className="mt-2.5 space-y-0.5 px-0.5">
-                    <h3
-                      className="cursor-pointer truncate text-sm font-semibold hover:opacity-80"
-                      onClick={() =>
-                        manageMode ? toggleSelect(book.id) : onOpenBook(book)
-                      }
-                    >
-                      {book.title}
-                    </h3>
-                    <div
-                      className="flex items-center justify-between text-[11px]"
-                      style={{ color: theme.textMuted }}
-                    >
-                      <span className="truncate">{book.author}</span>
-                      <span className="shrink-0">
-                        {book.overallProgress > 0
-                          ? `${book.overallProgress.toFixed(0)}%`
-                          : '未读'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* Quick Add Tile */}
-            {!manageMode && (
-              <button
-                onClick={() => setImportOpen(true)}
-                className="flex aspect-[3/4.15] flex-col items-center justify-center rounded-xl border-2 border-dashed p-4 text-center transition hover:opacity-80"
-                style={{
-                  borderColor: theme.border,
-                  background: theme.surface,
-                  color: theme.textMuted,
-                }}
-              >
-                <Plus className="mb-2 h-7 w-7" style={{ color: theme.accent }} />
-                <span className="text-xs font-medium">导入新书</span>
-                <span className="mt-0.5 text-[10px] opacity-75">
-                  TXT / EPUB / MD
-                </span>
-              </button>
-            )}
-          </section>
-        ) : (
-          /* List View */
-          <section className="space-y-2.5">
-            {filteredBooks.map((book) => {
-              const selected = selectedIds.has(book.id);
-              return (
-                <div
-                  key={book.id}
-                  onClick={() =>
-                    manageMode ? toggleSelect(book.id) : onOpenBook(book)
-                  }
-                  className="flex cursor-pointer items-center gap-4 rounded-2xl border p-3.5 transition hover:shadow-sm"
-                  style={{
-                    background: theme.surface,
-                    borderColor: selected ? theme.accent : theme.border,
-                  }}
-                >
-                  {manageMode && (
-                    <div
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border"
-                      style={{
-                        background: selected ? theme.accent : 'transparent',
-                        borderColor: selected ? theme.accent : theme.border,
-                        color: '#fff',
-                      }}
-                    >
-                      {selected && <Check className="h-3.5 w-3.5" />}
-                    </div>
-                  )}
-                  <div className="w-12 shrink-0">
-                    <BookCover book={book} size="sm" showBadge={false} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      {book.pinned && (
-                        <Pin className="h-3.5 w-3.5 shrink-0" style={{ color: theme.accent }} />
-                      )}
-                      <h3 className="truncate text-sm font-semibold">
-                        {book.title}
-                      </h3>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] uppercase"
-                        style={{ background: theme.surfaceMuted, color: theme.textMuted }}
-                      >
-                        {book.format}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate text-xs" style={{ color: theme.textMuted }}>
-                      {book.author} · {book.category} · {book.totalChapters} 章 ·{' '}
-                      {(book.totalChars / 10000).toFixed(1)} 万字
-                    </p>
-                    <p className="mt-1 line-clamp-1 text-xs opacity-75" style={{ color: theme.textMuted }}>
-                      {book.description}
-                    </p>
-                  </div>
-                  <div className="hidden shrink-0 flex-col items-end gap-1 sm:flex">
-                    <span className="text-xs font-medium" style={{ color: theme.accent }}>
-                      {book.overallProgress.toFixed(1)}%
-                    </span>
-                    <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                      {formatRelativeTime(book.lastReadAt)}
-                    </span>
-                  </div>
-                  {!manageMode && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditingBook(book);
-                      }}
-                      className="rounded-lg p-2 hover:opacity-75"
-                      style={{ color: theme.textMuted }}
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </section>
-        )}
-
-        {/* Footer tip */}
+        {/* Quiet Editorial Footer */}
         <footer
-          className="flex flex-wrap items-center justify-between gap-2 border-t pt-6 pb-8 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 border-t pt-6 text-[11px]"
           style={{ borderColor: theme.border, color: theme.textMuted }}
         >
-          <span>墨韵阅读 · 所有小说均离线存储在您本地浏览器中，不上传任何服务器</span>
+          <span>墨韵书房 · 进度与批注已自动云端同步</span>
           {books.length > 0 && (
             <button
               onClick={async () => {
@@ -926,11 +930,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 await onLoadSamples();
                 setLoadingSamples(false);
               }}
-              className="flex items-center gap-1 hover:underline"
-              style={{ color: theme.accent }}
+              className="hover:underline"
+              style={{ color: theme.textMuted }}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              补充体验样书
+              补充示例书籍
             </button>
           )}
         </footer>
@@ -960,7 +963,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         onClose={() => setStatsOpen(false)}
         books={books}
         theme={theme}
-        authSession={authSession}
         onDataChanged={onRefreshAll}
       />
     </div>

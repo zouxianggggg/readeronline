@@ -13,7 +13,7 @@ export const BookCover: React.FC<BookCoverProps> = ({
   book,
   size = 'md',
   className = '',
-  showBadge = true,
+  showBadge = false,
 }) => {
   const palette =
     COVER_PALETTES[book.coverStyle.paletteIndex % COVER_PALETTES.length];
@@ -21,21 +21,24 @@ export const BookCover: React.FC<BookCoverProps> = ({
 
   const titleSizeClass =
     size === 'sm'
-      ? 'text-xs leading-snug'
+      ? 'text-[12px] leading-[1.4]'
       : size === 'lg'
-        ? 'text-lg leading-snug'
-        : 'text-sm sm:text-[15px] leading-snug';
+        ? 'text-[20px] leading-[1.35]'
+        : 'text-[15px] leading-[1.38]';
 
   const authorSizeClass =
     size === 'sm' ? 'text-[10px]' : size === 'lg' ? 'text-xs' : 'text-[11px]';
 
+  const padClass =
+    size === 'sm' ? 'p-3' : size === 'lg' ? 'p-6' : 'p-4 sm:p-5';
+
   return (
     <div
-      className={`book-cover-card relative aspect-[3/4.15] w-full overflow-hidden select-none ${className}`}
+      className={`book-cover-card relative aspect-[2/3] w-full overflow-hidden select-none ${className}`}
       style={{
         background: book.coverUrl
           ? palette.to
-          : `linear-gradient(155deg, ${palette.from} 0%, ${palette.to} 100%)`,
+          : `linear-gradient(160deg, ${palette.from} 0%, ${palette.to} 100%)`,
       }}
     >
       {book.coverUrl ? (
@@ -47,52 +50,49 @@ export const BookCover: React.FC<BookCoverProps> = ({
         />
       ) : (
         <div
-          className="relative flex h-full w-full flex-col justify-between p-3.5 sm:p-4"
+          className={`paper-grain relative flex h-full w-full flex-col justify-between ${padClass}`}
           style={{ color: palette.text }}
         >
-          {/* Decorative pattern */}
+          {/* Subtle editorial clothbound geometry */}
           {pattern === 'frame' && (
             <div
-              className="pointer-events-none absolute inset-2.5 rounded-[3px] border opacity-35"
+              className="pointer-events-none absolute inset-3 rounded-[2px] border opacity-25"
               style={{ borderColor: palette.accent }}
             />
           )}
           {pattern === 'band' && (
             <div
-              className="pointer-events-none absolute inset-x-0 top-[28%] h-[2px] opacity-35"
+              className="pointer-events-none absolute inset-x-4 top-[22%] h-[1px] opacity-30"
               style={{ background: palette.accent }}
             />
           )}
           {pattern === 'arch' && (
             <div
-              className="pointer-events-none absolute -right-8 -bottom-8 h-28 w-28 rounded-full border-2 opacity-20"
+              className="pointer-events-none absolute -right-10 -bottom-10 h-32 w-32 rounded-full border opacity-18"
               style={{ borderColor: palette.accent }}
             />
           )}
           {pattern === 'minimal' && (
             <div
-              className="pointer-events-none absolute top-4 right-3.5 h-8 w-[2px] opacity-40"
+              className="pointer-events-none absolute top-4 left-4 h-[1px] w-7 opacity-45"
               style={{ background: palette.accent }}
             />
           )}
 
-          {/* Top tiny label */}
-          <div className="relative z-10 flex items-center justify-between gap-1">
+          {/* Top subtle colophon */}
+          <div className="relative z-10 flex items-center justify-between">
             <span
-              className="inline-block rounded-sm px-1.5 py-0.5 text-[9px] font-medium tracking-wider uppercase"
-              style={{
-                background: 'rgba(255,255,255,0.1)',
-                color: palette.accent,
-              }}
+              className="text-[9px] font-medium tracking-[0.18em] uppercase opacity-65"
+              style={{ color: palette.accent }}
             >
               {book.format}
             </span>
             {book.finished && (
               <span
-                className="rounded-sm px-1.5 py-0.5 text-[9px] font-medium"
+                className="rounded-full px-1.5 py-0.5 text-[9px] font-medium"
                 style={{
-                  background: palette.accent,
-                  color: '#1b1610',
+                  background: 'rgba(255,255,255,0.14)',
+                  color: palette.text,
                 }}
               >
                 已读完
@@ -100,26 +100,26 @@ export const BookCover: React.FC<BookCoverProps> = ({
             )}
           </div>
 
-          {/* Center Title */}
+          {/* Editorial serif title block */}
           <div className="relative z-10 my-auto py-2">
             <h3
-              className={`line-clamp-3 font-serif font-semibold tracking-wide ${titleSizeClass}`}
+              className={`line-clamp-3 font-medium tracking-wide ${titleSizeClass}`}
               style={{
-                fontFamily: '"Songti SC", "Noto Serif SC", Georgia, serif',
+                fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
               }}
             >
               {book.title}
             </h3>
             <div
-              className="mt-2 h-[1.5px] w-6 opacity-60"
+              className="mt-3 h-[1px] w-5 opacity-45"
               style={{ background: palette.accent }}
             />
           </div>
 
-          {/* Bottom Author */}
-          <div className="relative z-10 flex items-end justify-between gap-1">
+          {/* Bottom author */}
+          <div className="relative z-10">
             <p
-              className={`truncate opacity-80 ${authorSizeClass}`}
+              className={`truncate tracking-wider opacity-75 ${authorSizeClass}`}
               style={{ color: palette.accent }}
             >
               {book.author}
@@ -128,23 +128,22 @@ export const BookCover: React.FC<BookCoverProps> = ({
         </div>
       )}
 
-      {/* Book spine sheen */}
+      {/* Hardcover spine groove & right paper edge sheen */}
       <div className="book-spine-highlight pointer-events-none absolute inset-0" />
 
-      {/* Format badge on real cover image */}
       {book.coverUrl && showBadge && (
-        <span className="absolute top-2 right-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium tracking-wider text-white uppercase backdrop-blur-sm">
+        <span className="apple-glass absolute top-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-[9px] font-medium tracking-wider text-white uppercase">
           {book.format}
         </span>
       )}
 
-      {/* Progress strip at bottom */}
+      {/* Whisper-thin reading progress indicator */}
       {book.overallProgress > 0 && (
-        <div className="absolute inset-x-0 bottom-0 h-1 bg-black/25">
+        <div className="absolute inset-x-0 bottom-0 h-[2.5px] bg-black/20">
           <div
             className="h-full transition-all duration-300"
             style={{
-              width: `${Math.min(100, Math.max(2, book.overallProgress))}%`,
+              width: `${Math.min(100, Math.max(3, book.overallProgress))}%`,
               background: palette.accent,
             }}
           />

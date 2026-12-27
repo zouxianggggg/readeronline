@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark as BookmarkIcon,
@@ -145,15 +145,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     note?: string;
   } | null>(null);
 
-  // Paginated Mode state
+  // Paginated Mode state (native 120Hz ProMotion CSS scroll-snap engine)
+  const chapterStageRef = useRef<HTMLDivElement>(null);
   const paginatedViewportRef = useRef<HTMLDivElement>(null);
+  const paginatedTrackRef = useRef<HTMLDivElement>(null);
   const paginatedContentRef = useRef<HTMLDivElement>(null);
   const [vpWidth, setVpWidth] = useState(0);
   const [pageIndex, setPageIndex] = useState(initialProgress.savedPageIndex ?? 0);
   const [totalPages, setTotalPages] = useState(initialProgress.savedTotalPages ?? 1);
   const [pageStep, setPageStep] = useState(0);
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragOffset, setDragOffset] = useState(0);
+  const pageStepRef = useRef(0);
+  const showChromeRef = useRef(showChrome);
+  showChromeRef.current = showChrome;
+  const isProgrammaticScrollRef = useRef(false);
+  const pendingChapterAnimDirRef = useRef<'next' | 'prev' | null>(null);
+  const pullHintKeyRef = useRef('');
   const [chapterPullHint, setChapterPullHint] = useState<{
     dir: 'prev' | 'next';
     ready: boolean;
@@ -178,25 +184,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   totalPagesRef.current = totalPages;
   const prevReadingModeRef = useRef(settings.readingMode);
   const justDraggedAtRef = useRef(0);
-  const dragStateRef = useRef<{
+  const boundaryTouchRef = useRef<{
     active: boolean;
     startX: number;
     startY: number;
     lastX: number;
     startTime: number;
-    lockedAxis: 'none' | 'x' | 'y';
+    startPage: number;
+    moved: boolean;
+    rubberBanded: boolean;
   }>({
     active: false,
     startX: 0,
     startY: 0,
     lastX: 0,
     startTime: 0,
-    lockedAxis: 'none',
+    startPage: 0,
+    moved: false,
+    rubberBanded: false,
   });
-  const wheelDragRef = useRef<{
-    offset: number;
+  const boundaryWheelRef = useRef<{
+    accum: number;
     timer: ReturnType<typeof setTimeout> | null;
-  }>({ offset: 0, timer: null });
+  }>({ accum: 0, timer: null });
 
   // Scroll Mode ref
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -248,16 +258,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  // Load bookmarks & highlights
+  // Load bookmarks & highlights from local IndexedDB
   useEffect(() => {
     let active = true;
     Promise.all([
       getBookmarksByBook(book.id),
       getHighlightsByBook(book.id),
-    ]).then(([bms, hls]) => {
+    ]).then(([localBms, localHls]) => {
       if (!active) return;
-      setBookmarks(bms);
-      setHighlights(hls);
+      setBookmarks(localBms.sort((a, b) => b.createdAt - a.createdAt));
+      setHighlights(
+        localHls.sort((a, b) => {
+          if (a.chapterIndex !== b.chapterIndex) return a.chapterIndex - b.chapterIndex;
+          if (a.paragraphIndex !== b.paragraphIndex)
+            return a.paragraphIndex - b.paragraphIndex;
+          return a.createdAt - b.createdAt;
+        })
+      );
     });
     return () => {
       active = false;
@@ -492,10 +509,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const goToChapter = useCallback(
     (
       nextIndex: number,
-      opts?: { ratio?: number; paragraphIndex?: number; pageTarget?: 'start' | 'end' }
+      opts?: {
+        ratio?: number;
+        paragraphIndex?: number;
+        pageTarget?: 'start' | 'end';
+        transitionDir?: 'next' | 'prev';
+      }
     ) => {
       const clamped = Math.min(Math.max(0, nextIndex), chapters.length - 1);
       setSelectionMenu(null);
+      pullHintKeyRef.current = '';
+      setChapterPullHint(null);
+      pendingChapterAnimDirRef.current = opts?.transitionDir ?? null;
       setChapterIndex(clamped);
       const ratio = opts?.ratio ?? (opts?.pageTarget === 'end' ? 0.99 : 0);
       setChapterProgress(ratio);
@@ -505,10 +530,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         pendingPageTargetRef.current = { kind: 'end' };
       } else if (opts?.pageTarget === 'start') {
         pendingPageTargetRef.current = { kind: 'start' };
+        pageIndexRef.current = 0;
+        setPageIndex(0);
       } else if (opts?.ratio !== undefined && opts.ratio > 0) {
         pendingPageTargetRef.current = { kind: 'ratio', ratio: opts.ratio };
       } else {
         pendingPageTargetRef.current = { kind: 'start' };
+        pageIndexRef.current = 0;
+        setPageIndex(0);
       }
       setTtsParagraphIndex(opts?.paragraphIndex ?? 0);
       hasRestoredInitialRef.current = true;
@@ -615,7 +644,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, [vpWidth, settings.columnMode]);
 
-  // Paginated Mode measurement & recalculation
+  // Paginated Mode measurement & recalculation (synchronously positions native scrollLeft before paint)
   const recalculatePagination = useCallback(() => {
     if (settings.readingMode !== 'paginated') return;
     const vp = paginatedViewportRef.current;
@@ -644,63 +673,105 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const totalCols = Math.max(1, Math.round((scrollW + edgePad) / colStride));
     const pages = isDouble ? Math.max(1, Math.ceil(totalCols / 2)) : totalCols;
 
+    pageStepRef.current = step;
     setPageStep(step);
     setTotalPages(pages);
     totalPagesRef.current = pages;
 
-    setPageIndex((prev) => {
-      let target = prev;
-      const pending = pendingPageTargetRef.current;
+    let target = pageIndexRef.current;
+    const pending = pendingPageTargetRef.current;
 
-      if (pendingParagraphRef.current !== null) {
-        const paraEl = content.querySelector(
-          `[data-para-index="${pendingParagraphRef.current}"]`
-        ) as HTMLElement | null;
-        if (paraEl) {
-          target = Math.min(pages - 1, Math.max(0, Math.floor(paraEl.offsetLeft / step)));
-        }
-        pendingParagraphRef.current = null;
-        pendingPageTargetRef.current = null;
-      } else if (pending?.kind === 'start') {
-        target = 0;
-        pendingPageTargetRef.current = null;
-      } else if (pending?.kind === 'end') {
-        target = pages - 1;
-        pendingPageTargetRef.current = null;
-      } else if (pending?.kind === 'exact') {
-        if (pending.totalPages && pending.totalPages === pages) {
-          target = Math.min(pages - 1, Math.max(0, pending.pageIndex));
-        } else {
-          target = Math.min(
-            pages - 1,
-            Math.max(0, Math.round(pending.fallbackRatio * Math.max(0, pages - 1)))
-          );
-        }
-        pendingPageTargetRef.current = null;
-      } else if (pending?.kind === 'ratio') {
+    if (pendingParagraphRef.current !== null) {
+      const paraEl = content.querySelector(
+        `[data-para-index="${pendingParagraphRef.current}"]`
+      ) as HTMLElement | null;
+      if (paraEl) {
+        target = Math.min(pages - 1, Math.max(0, Math.floor(paraEl.offsetLeft / step)));
+      }
+      pendingParagraphRef.current = null;
+      pendingPageTargetRef.current = null;
+    } else if (pending?.kind === 'start') {
+      target = 0;
+      pendingPageTargetRef.current = null;
+    } else if (pending?.kind === 'end') {
+      target = pages - 1;
+      pendingPageTargetRef.current = null;
+    } else if (pending?.kind === 'exact') {
+      if (pending.totalPages && pending.totalPages === pages) {
+        target = Math.min(pages - 1, Math.max(0, pending.pageIndex));
+      } else {
         target = Math.min(
           pages - 1,
-          Math.max(0, Math.round(pending.ratio * Math.max(0, pages - 1)))
+          Math.max(0, Math.round(pending.fallbackRatio * Math.max(0, pages - 1)))
         );
-        pendingPageTargetRef.current = null;
-      } else {
-        target = Math.min(pages - 1, Math.max(0, prev));
       }
+      pendingPageTargetRef.current = null;
+    } else if (pending?.kind === 'ratio') {
+      target = Math.min(
+        pages - 1,
+        Math.max(0, Math.round(pending.ratio * Math.max(0, pages - 1)))
+      );
+      pendingPageTargetRef.current = null;
+    } else {
+      target = Math.min(pages - 1, Math.max(0, target));
+    }
 
-      pageIndexRef.current = target;
-      const ratio = pages <= 1 ? 1 : target / (pages - 1);
-      setChapterProgress(ratio);
-      hasRestoredInitialRef.current = true;
-      writeProgressSync(chapterIndexRef.current, ratio, target, pages);
-      return target;
-    });
-  }, [settings.readingMode, settings.columnMode, vpWidth, writeProgressSync]);
+    // Ensure track width is applied synchronously in the DOM BEFORE jumping scrollLeft
+    if (paginatedTrackRef.current) {
+      paginatedTrackRef.current.style.width = `${pages * step}px`;
+    }
+    const desiredScrollLeft = target * step;
+    if (Math.abs(vp.scrollLeft - desiredScrollLeft) > 1) {
+      isProgrammaticScrollRef.current = true;
+      vp.style.scrollSnapType = 'none';
+      vp.scrollLeft = desiredScrollLeft;
+      void vp.scrollLeft;
+      vp.style.scrollSnapType = 'x mandatory';
+      requestAnimationFrame(() => {
+        isProgrammaticScrollRef.current = false;
+      });
+    }
 
-  useEffect(() => {
+    pageIndexRef.current = target;
+    setPageIndex(target);
+    const ratio = pages <= 1 ? 1 : target / (pages - 1);
+    setChapterProgress(ratio);
+    hasRestoredInitialRef.current = true;
+    writeProgressSync(chapterIndexRef.current, ratio, target, pages);
+
+    // Directional cross-chapter entrance glide on the outer stage (120Hz GPU compositor animation)
+    const animDir = pendingChapterAnimDirRef.current;
+    if (animDir !== null) {
+      pendingChapterAnimDirRef.current = null;
+      const stage = chapterStageRef.current;
+      if (stage) {
+        if (settings.pageAnimation) {
+          const enterOffset = Math.round(step * 0.42);
+          stage.style.transition = 'none';
+          stage.style.transform = `translate3d(${animDir === 'next' ? enterOffset : -enterOffset}px, 0, 0)`;
+          stage.style.opacity = '0.25';
+          void stage.offsetWidth;
+          requestAnimationFrame(() => {
+            if (!chapterStageRef.current) return;
+            chapterStageRef.current.style.transition =
+              'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease-out';
+            chapterStageRef.current.style.transform = 'translate3d(0px, 0, 0)';
+            chapterStageRef.current.style.opacity = '1';
+          });
+        } else {
+          stage.style.transition = 'none';
+          stage.style.transform = 'translate3d(0px, 0, 0)';
+          stage.style.opacity = '1';
+        }
+      }
+    }
+  }, [settings.readingMode, settings.columnMode, settings.pageAnimation, vpWidth, writeProgressSync]);
+
+  useLayoutEffect(() => {
     if (settings.readingMode !== 'paginated') return;
-    const raf = requestAnimationFrame(recalculatePagination);
+    recalculatePagination();
     const vp = paginatedViewportRef.current;
-    if (!vp) return () => cancelAnimationFrame(raf);
+    if (!vp) return;
 
     const ro = new ResizeObserver(() => recalculatePagination());
     ro.observe(vp);
@@ -709,7 +780,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     vv?.addEventListener('resize', onVvResize);
     window.addEventListener('orientationchange', onVvResize);
     return () => {
-      cancelAnimationFrame(raf);
       ro.disconnect();
       vv?.removeEventListener('resize', onVvResize);
       window.removeEventListener('orientationchange', onVvResize);
@@ -731,16 +801,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const turnNextPage = useCallback(() => {
     if (settings.readingMode === 'paginated') {
-      if (pageIndex < totalPages - 1) {
-        const next = pageIndex + 1;
-        const ratio = totalPages <= 1 ? 1 : next / (totalPages - 1);
+      const curPage = pageIndexRef.current;
+      const maxPages = totalPagesRef.current;
+      if (curPage < maxPages - 1) {
+        const next = curPage + 1;
+        const step = pageStepRef.current || paginatedMetrics.step;
+        const vp = paginatedViewportRef.current;
+        if (vp && step > 0) {
+          vp.scrollTo({
+            left: next * step,
+            behavior: settings.pageAnimation ? 'smooth' : 'auto',
+          });
+        }
+        const ratio = maxPages <= 1 ? 1 : next / (maxPages - 1);
         pageIndexRef.current = next;
         setPageIndex(next);
         setChapterProgress(ratio);
         hasRestoredInitialRef.current = true;
-        void persistProgress(chapterIndex, ratio, 0, next, totalPages);
+        void persistProgress(chapterIndex, ratio, 0, next, maxPages);
       } else if (chapterIndex < chapters.length - 1) {
-        goToChapter(chapterIndex + 1, { pageTarget: 'start' });
+        goToChapter(chapterIndex + 1, { pageTarget: 'start', transitionDir: 'next' });
       } else {
         showToast('已经是最后一页了');
       }
@@ -758,8 +838,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [
     settings.readingMode,
-    pageIndex,
-    totalPages,
+    settings.pageAnimation,
+    paginatedMetrics.step,
     chapterIndex,
     chapters.length,
     goToChapter,
@@ -769,16 +849,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const turnPrevPage = useCallback(() => {
     if (settings.readingMode === 'paginated') {
-      if (pageIndex > 0) {
-        const prev = pageIndex - 1;
-        const ratio = totalPages <= 1 ? 1 : prev / (totalPages - 1);
+      const curPage = pageIndexRef.current;
+      const maxPages = totalPagesRef.current;
+      if (curPage > 0) {
+        const prev = curPage - 1;
+        const step = pageStepRef.current || paginatedMetrics.step;
+        const vp = paginatedViewportRef.current;
+        if (vp && step > 0) {
+          vp.scrollTo({
+            left: prev * step,
+            behavior: settings.pageAnimation ? 'smooth' : 'auto',
+          });
+        }
+        const ratio = maxPages <= 1 ? 1 : prev / (maxPages - 1);
         pageIndexRef.current = prev;
         setPageIndex(prev);
         setChapterProgress(ratio);
         hasRestoredInitialRef.current = true;
-        void persistProgress(chapterIndex, ratio, 0, prev, totalPages);
+        void persistProgress(chapterIndex, ratio, 0, prev, maxPages);
       } else if (chapterIndex > 0) {
-        goToChapter(chapterIndex - 1, { pageTarget: 'end' });
+        goToChapter(chapterIndex - 1, { pageTarget: 'end', transitionDir: 'prev' });
       } else {
         showToast('已经是第一页了');
       }
@@ -795,8 +885,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [
     settings.readingMode,
-    pageIndex,
-    totalPages,
+    settings.pageAnimation,
+    paginatedMetrics.step,
     chapterIndex,
     goToChapter,
     persistProgress,
@@ -1219,195 +1309,278 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     });
   };
 
-  /* ---------------- Interactive Finger-Following Page Drag ---------------- */
+  /* ---------------- Memoized Paginated Paragraphs (Zero Re-render on Page Turn) ---------------- */
 
-  const applyDragDelta = useCallback(
-    (rawDx: number) => {
-      const step = pageStep || paginatedMetrics.step || 360;
-      const atStartPage = pageIndex <= 0;
-      const atEndPage = pageIndex >= totalPages - 1;
-      const hasPrevChapter = chapterIndex > 0;
-      const hasNextChapter = chapterIndex < chapters.length - 1;
-      const chapterThreshold = Math.min(105, step * 0.25);
-
-      let visualOffset = rawDx;
-      let hint: { dir: 'prev' | 'next'; ready: boolean; label: string } | null =
-        null;
-
-      if (rawDx > 0 && atStartPage) {
-        if (hasPrevChapter) {
-          visualOffset = Math.min(step * 0.45, rawDx * 0.42);
-          const ready = rawDx >= chapterThreshold;
-          hint = {
-            dir: 'prev',
-            ready,
-            label: ready
-              ? `松开返回上一章 · ${chapters[chapterIndex - 1]?.title || ''}`
-              : '继续右滑返回上一章',
-          };
-        } else {
-          visualOffset = Math.min(step * 0.22, rawDx * 0.2);
-        }
-      } else if (rawDx < 0 && atEndPage) {
-        if (hasNextChapter) {
-          visualOffset = Math.max(-step * 0.45, rawDx * 0.42);
-          const ready = -rawDx >= chapterThreshold;
-          hint = {
-            dir: 'next',
-            ready,
-            label: ready
-              ? `松开进入下一章 · ${chapters[chapterIndex + 1]?.title || ''}`
-              : '继续左滑进入下一章',
-          };
-        } else {
-          visualOffset = Math.max(-step * 0.22, rawDx * 0.2);
-        }
-      } else {
-        // 1:1 finger tracking between adjacent pages within the chapter
-        visualOffset = Math.max(-step, Math.min(step, rawDx));
-      }
-
-      setDragOffset(visualOffset);
-      setChapterPullHint(hint);
-    },
-    [pageStep, paginatedMetrics.step, pageIndex, totalPages, chapterIndex, chapters]
+  const paginatedParagraphNodes = useMemo(
+    () =>
+      processedParagraphs.map((para, pIdx) => {
+        const isTtsCurrent = ttsPlaying && ttsParagraphIndex === pIdx;
+        return (
+          <p
+            key={pIdx}
+            data-para-index={pIdx}
+            className="rounded-md"
+            style={{
+              marginBottom: `${settings.paragraphSpacing}px`,
+              textIndent: settings.indentParagraph ? '2em' : '0',
+              background: isTtsCurrent ? theme.accentSoft : 'transparent',
+            }}
+          >
+            {renderParagraphContent(para, pIdx)}
+          </p>
+        );
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      processedParagraphs,
+      chapterHighlights,
+      activeSearchKeyword,
+      settings.paragraphSpacing,
+      settings.indentParagraph,
+      ttsPlaying,
+      ttsParagraphIndex,
+      theme.isDark,
+      theme.accent,
+      theme.accentSoft,
+    ]
   );
 
-  const commitDragEnd = useCallback(
-    (rawDx: number, elapsedMs: number) => {
-      const step = pageStep || paginatedMetrics.step || 360;
-      const velocity = rawDx / Math.max(16, elapsedMs); // px/ms
-      const atStartPage = pageIndex <= 0;
-      const atEndPage = pageIndex >= totalPages - 1;
+  /* ---------------- Native 120Hz Scroll-Snap Sync & Passive Cross-Chapter Gestures ---------------- */
 
-      const isChapterBoundary =
-        (rawDx > 0 && atStartPage) || (rawDx < 0 && atEndPage);
-      const distThreshold = isChapterBoundary
-        ? Math.min(105, step * 0.25)
-        : Math.min(92, step * 0.2);
-      const velThreshold = isChapterBoundary ? 0.42 : 0.28;
-      const minFlickDist = isChapterBoundary ? 42 : 20;
+  const syncPageFromScroll = useCallback(
+    (vp: HTMLDivElement) => {
+      if (isProgrammaticScrollRef.current) return;
+      const step = pageStepRef.current || paginatedMetrics.step;
+      if (step <= 0) return;
 
-      const shouldTurn =
-        Math.abs(rawDx) >= distThreshold ||
-        (Math.abs(velocity) >= velThreshold && Math.abs(rawDx) >= minFlickDist);
+      const maxPages = totalPagesRef.current;
+      const nearest = Math.min(
+        Math.max(0, maxPages - 1),
+        Math.max(0, Math.round(vp.scrollLeft / step))
+      );
 
-      setIsDragging(false);
-      setDragOffset(0);
-      setChapterPullHint(null);
-      justDraggedAtRef.current = Date.now();
+      if (
+        showChromeRef.current &&
+        Math.abs(vp.scrollLeft - pageIndexRef.current * step) > 8
+      ) {
+        setShowChrome(false);
+      }
 
-      if (shouldTurn) {
-        if (rawDx < 0) {
-          turnNextPage();
-        } else if (rawDx > 0) {
-          turnPrevPage();
-        }
+      if (nearest !== pageIndexRef.current) {
+        pageIndexRef.current = nearest;
+        const ratio = maxPages <= 1 ? 1 : nearest / (maxPages - 1);
+        hasRestoredInitialRef.current = true;
+        writeProgressSync(chapterIndexRef.current, ratio, nearest, maxPages);
+        setPageIndex(nearest);
+        setChapterProgress(ratio);
       }
     },
-    [pageStep, paginatedMetrics.step, pageIndex, totalPages, turnNextPage, turnPrevPage]
+    [paginatedMetrics.step, writeProgressSync]
   );
 
-  // Native non-passive touch listeners so horizontal finger drag tracks smoothly at 60fps
+  const handlePaginatedScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      syncPageFromScroll(e.currentTarget);
+    },
+    [syncPageFromScroll]
+  );
+
+  // Use native scrollsnapchange (where supported) & passive boundary listeners for 120Hz ProMotion
   useEffect(() => {
     if (settings.readingMode !== 'paginated') return;
     const el = paginatedViewportRef.current;
     if (!el) return;
 
+    const onSnapChange = () => syncPageFromScroll(el);
+    if ('onscrollsnapchange' in HTMLElement.prototype) {
+      el.addEventListener('scrollsnapchange', onSnapChange);
+    }
+
+    const updatePullHint = (
+      next: { dir: 'prev' | 'next'; ready: boolean; label: string } | null
+    ) => {
+      const nextKey = next ? `${next.dir}:${next.ready ? 1 : 0}` : '';
+      if (pullHintKeyRef.current === nextKey) return;
+      pullHintKeyRef.current = nextKey;
+      setChapterPullHint(next);
+    };
+
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 1) return;
       const t = e.touches[0];
-      dragStateRef.current = {
+      if (chapterStageRef.current) {
+        chapterStageRef.current.style.transition = 'none';
+        chapterStageRef.current.style.transform = 'translate3d(0px, 0, 0)';
+        chapterStageRef.current.style.opacity = '1';
+      }
+      boundaryTouchRef.current = {
         active: true,
         startX: t.clientX,
         startY: t.clientY,
         lastX: t.clientX,
         startTime: performance.now(),
-        lockedAxis: 'none',
+        startPage: pageIndexRef.current,
+        moved: false,
+        rubberBanded: false,
       };
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      const ds = dragStateRef.current;
-      if (!ds.active || e.touches.length !== 1) return;
+      const bt = boundaryTouchRef.current;
+      if (!bt.active || e.touches.length !== 1) return;
       const t = e.touches[0];
-      const dx = t.clientX - ds.startX;
-      const dy = t.clientY - ds.startY;
-      ds.lastX = t.clientX;
+      const dx = t.clientX - bt.startX;
+      const dy = t.clientY - bt.startY;
+      bt.lastX = t.clientX;
 
-      if (ds.lockedAxis === 'none') {
-        if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-          ds.lockedAxis = 'x';
-          setIsDragging(true);
-          setSelectionMenu(null);
-          setShowChrome((cur) => (cur ? false : cur));
-          window.getSelection()?.removeAllRanges();
-        } else if (Math.abs(dy) > 10) {
-          ds.lockedAxis = 'y';
-          return;
-        } else {
-          return;
-        }
+      if (Math.abs(dx) > 8) {
+        bt.moved = true;
       }
 
-      if (ds.lockedAxis === 'x') {
-        if (e.cancelable) e.preventDefault();
-        applyDragDelta(dx);
+      if (Math.abs(dx) <= 14 || Math.abs(dx) <= Math.abs(dy) * 1.15) {
+        return;
+      }
+
+      const step = pageStepRef.current || paginatedMetrics.step || 360;
+      const threshold = Math.min(92, step * 0.22);
+      const chIdx = chapterIndexRef.current;
+      const maxPages = totalPagesRef.current;
+
+      if (bt.startPage >= maxPages - 1 && dx < -14 && chIdx < chapters.length - 1) {
+        const ready = -dx >= threshold;
+        updatePullHint({
+          dir: 'next',
+          ready,
+          label: ready
+            ? `松开进入下一章 · ${chapters[chIdx + 1]?.title || ''}`
+            : '继续左滑进入下一章',
+        });
+        // On single-page chapters where UIScrollView has no horizontal overflow, provide gentle rubber-band
+        if (maxPages <= 1 && chapterStageRef.current) {
+          bt.rubberBanded = true;
+          chapterStageRef.current.style.transition = 'none';
+          chapterStageRef.current.style.transform = `translate3d(${Math.max(-88, dx * 0.36)}px, 0, 0)`;
+        }
+      } else if (bt.startPage <= 0 && dx > 14 && chIdx > 0) {
+        const ready = dx >= threshold;
+        updatePullHint({
+          dir: 'prev',
+          ready,
+          label: ready
+            ? `松开返回上一章 · ${chapters[chIdx - 1]?.title || ''}`
+            : '继续右滑返回上一章',
+        });
+        if (maxPages <= 1 && chapterStageRef.current) {
+          bt.rubberBanded = true;
+          chapterStageRef.current.style.transition = 'none';
+          chapterStageRef.current.style.transform = `translate3d(${Math.min(88, dx * 0.36)}px, 0, 0)`;
+        }
+      } else if (pullHintKeyRef.current !== '') {
+        updatePullHint(null);
       }
     };
 
     const onTouchEnd = () => {
-      const ds = dragStateRef.current;
-      if (!ds.active) return;
-      ds.active = false;
-      if (ds.lockedAxis === 'x') {
-        const dx = ds.lastX - ds.startX;
-        const elapsed = performance.now() - ds.startTime;
-        commitDragEnd(dx, elapsed);
+      const bt = boundaryTouchRef.current;
+      if (!bt.active) return;
+      bt.active = false;
+
+      const dx = bt.lastX - bt.startX;
+      const elapsed = Math.max(16, performance.now() - bt.startTime);
+      const velocity = dx / elapsed; // px/ms
+      const step = pageStepRef.current || paginatedMetrics.step || 360;
+      const threshold = Math.min(92, step * 0.22);
+      const chIdx = chapterIndexRef.current;
+      const maxPages = totalPagesRef.current;
+
+      if (bt.moved) {
+        justDraggedAtRef.current = Date.now();
       } else {
         handleTextSelection();
       }
-      ds.lockedAxis = 'none';
+
+      updatePullHint(null);
+
+      let switchedChapter = false;
+      if (bt.startPage >= maxPages - 1 && dx < 0 && chIdx < chapters.length - 1) {
+        if (-dx >= threshold || (velocity <= -0.38 && -dx >= 36)) {
+          switchedChapter = true;
+          goToChapter(chIdx + 1, { pageTarget: 'start', transitionDir: 'next' });
+        }
+      } else if (bt.startPage <= 0 && dx > 0 && chIdx > 0) {
+        if (dx >= threshold || (velocity >= 0.38 && dx >= 36)) {
+          switchedChapter = true;
+          goToChapter(chIdx - 1, { pageTarget: 'end', transitionDir: 'prev' });
+        }
+      }
+
+      if (!switchedChapter && bt.rubberBanded && chapterStageRef.current) {
+        chapterStageRef.current.style.transition =
+          'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+        chapterStageRef.current.style.transform = 'translate3d(0px, 0, 0)';
+      }
     };
 
     el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchEnd, { passive: true });
 
     return () => {
+      if ('onscrollsnapchange' in HTMLElement.prototype) {
+        el.removeEventListener('scrollsnapchange', onSnapChange);
+      }
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [settings.readingMode, applyDragDelta, commitDragEnd, handleTextSelection]);
+  }, [
+    settings.readingMode,
+    chapterIndex,
+    chapters,
+    paginatedMetrics.step,
+    syncPageFromScroll,
+    goToChapter,
+    handleTextSelection,
+  ]);
 
-  // Two-finger trackpad horizontal swipe with live follow & settle
+  // Passive desktop trackpad overscroll at chapter boundaries (intra-chapter handled natively by scroll-snap)
   const handlePaginatedWheel = useCallback(
     (e: React.WheelEvent<HTMLElement>) => {
       if (settings.readingMode !== 'paginated') return;
-      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 2) return;
-      e.preventDefault();
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 3) return;
+      const vp = paginatedViewportRef.current;
+      if (!vp) return;
 
-      const wd = wheelDragRef.current;
-      if (wd.timer) clearTimeout(wd.timer);
+      const maxScroll = Math.max(0, vp.scrollWidth - vp.clientWidth);
+      const atStart = vp.scrollLeft <= 1 && e.deltaX < 0;
+      const atEnd = vp.scrollLeft >= maxScroll - 1 && e.deltaX > 0;
+      if (!atStart && !atEnd) return;
 
-      if (!isDragging) {
-        setIsDragging(true);
-        setShowChrome((cur) => (cur ? false : cur));
+      const bw = boundaryWheelRef.current;
+      if (bw.timer) clearTimeout(bw.timer);
+      bw.accum += e.deltaX;
+      bw.timer = setTimeout(() => {
+        bw.accum = 0;
+        bw.timer = null;
+      }, 220);
+
+      if (atEnd && bw.accum > 110 && chapterIndexRef.current < chapters.length - 1) {
+        bw.accum = 0;
+        goToChapter(chapterIndexRef.current + 1, {
+          pageTarget: 'start',
+          transitionDir: 'next',
+        });
+      } else if (atStart && bw.accum < -110 && chapterIndexRef.current > 0) {
+        bw.accum = 0;
+        goToChapter(chapterIndexRef.current - 1, {
+          pageTarget: 'end',
+          transitionDir: 'prev',
+        });
       }
-      wd.offset -= e.deltaX;
-      applyDragDelta(wd.offset);
-
-      wd.timer = setTimeout(() => {
-        const totalDx = wd.offset;
-        wd.offset = 0;
-        wd.timer = null;
-        commitDragEnd(totalDx, 180);
-      }, 130);
     },
-    [settings.readingMode, isDragging, applyDragDelta, commitDragEnd]
+    [settings.readingMode, chapters.length, goToChapter]
   );
 
   /* ---------------- Tap Zone Interaction ---------------- */
@@ -1492,27 +1665,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Top Toolbar (Auto-hide) */}
       <header
-        className={`fixed inset-x-0 top-0 z-30 border-b backdrop-blur-md transition-transform duration-250 ${
+        className={`apple-glass fixed inset-x-0 top-0 z-30 border-b transition-transform duration-300 ${
           showChrome ? 'translate-y-0' : '-translate-y-full'
         }`}
         style={{
-          background: `${theme.surface}eb`,
+          background: theme.isDark
+            ? 'rgba(18, 18, 22, 0.84)'
+            : 'rgba(255, 255, 255, 0.86)',
           borderColor: theme.border,
           paddingTop: 'env(safe-area-inset-top)',
         }}
       >
-        <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-2 px-3 sm:px-5">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-2 px-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               onClick={() => {
                 flushCurrentProgressSync(0);
                 onBack();
               }}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition hover:opacity-75"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
               style={{ background: theme.surfaceMuted }}
               title="返回书架"
             >
-              <ArrowLeft className="h-4.5 w-4.5" />
+              <ArrowLeft className="h-4 w-4" />
             </button>
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold sm:text-sm">
@@ -1713,10 +1888,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </button>
 
           <div
-            ref={paginatedViewportRef}
-            className="relative h-full w-full overflow-hidden"
+            ref={chapterStageRef}
+            className="relative h-full w-full"
             style={{
-              touchAction: 'pan-y',
               maxWidth:
                 settings.columnMode === 'double'
                   ? `${Math.min(1240, settings.maxWidth + 320)}px`
@@ -1724,82 +1898,73 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             }}
           >
             <div
-              ref={paginatedContentRef}
-              className="mx-auto h-full will-change-transform"
-              style={{
-                ...chapterBodyStyle,
-                boxSizing: 'border-box',
-                width: `${paginatedMetrics.contentWidth}px`,
-                paddingLeft: `${paginatedMetrics.edgePad}px`,
-                paddingRight: `${paginatedMetrics.edgePad}px`,
-                columnCount: paginatedMetrics.isDouble ? 2 : 1,
-                columnWidth: `${paginatedMetrics.colWidth}px`,
-                columnGap: `${paginatedMetrics.colGap}px`,
-                columnFill: 'auto',
-                transform: `translate3d(${
-                  -(pageIndex * (pageStep || paginatedMetrics.step)) + dragOffset
-                }px, 0, 0)`,
-                transition: isDragging
-                  ? 'none'
-                  : settings.pageAnimation
-                    ? 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)'
-                    : 'none',
-              }}
+              key={chapterIndex}
+              ref={paginatedViewportRef}
+              onScroll={handlePaginatedScroll}
+              className="paginated-scroller no-scrollbar relative h-full w-full"
             >
-              <h1
-                className="mb-5 text-xl leading-snug font-bold sm:text-2xl"
-                style={{ fontFamily: activeFontStack, breakAfter: 'avoid' }}
+              <div
+                ref={paginatedTrackRef}
+                className="relative h-full"
+                style={{
+                  width: `${
+                    Math.max(1, totalPages) * (pageStep || paginatedMetrics.step)
+                  }px`,
+                  minWidth: '100%',
+                }}
               >
-                {processedTitle}
-              </h1>
-              {processedParagraphs.map((para, pIdx) => {
-                const isTtsCurrent = ttsPlaying && ttsParagraphIndex === pIdx;
-                return (
-                  <p
-                    key={pIdx}
-                    data-para-index={pIdx}
-                    className="rounded-md"
-                    style={{
-                      marginBottom: `${settings.paragraphSpacing}px`,
-                      textIndent: settings.indentParagraph ? '2em' : '0',
-                      background: isTtsCurrent ? theme.accentSoft : 'transparent',
-                    }}
+                {/* Per-page native snap stops -> strict 1-page-at-a-time 120Hz paging */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none flex h-full"
+                  style={{
+                    width: `${
+                      Math.max(1, totalPages) * (pageStep || paginatedMetrics.step)
+                    }px`,
+                  }}
+                >
+                  {Array.from({ length: Math.max(1, totalPages) }, (_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-full shrink-0"
+                      style={{
+                        width: `${pageStep || paginatedMetrics.step}px`,
+                        scrollSnapAlign: 'start',
+                        scrollSnapStop: 'always',
+                      }}
+                    />
+                  ))}
+                </div>
+
+                {/* Multi-column Chapter Text overlaid cleanly across the exact snap grid */}
+                <div
+                  ref={paginatedContentRef}
+                  className="absolute top-0 left-0 h-full"
+                  style={{
+                    ...chapterBodyStyle,
+                    boxSizing: 'border-box',
+                    width: `${paginatedMetrics.contentWidth}px`,
+                    paddingLeft: `${paginatedMetrics.edgePad}px`,
+                    paddingRight: `${paginatedMetrics.edgePad}px`,
+                    columnCount: paginatedMetrics.isDouble ? 2 : 1,
+                    columnWidth: `${paginatedMetrics.colWidth}px`,
+                    columnGap: `${paginatedMetrics.colGap}px`,
+                    columnFill: 'auto',
+                    contain: 'style',
+                  }}
+                >
+                  <h1
+                    className="mb-5 text-xl leading-snug font-bold sm:text-2xl"
+                    style={{ fontFamily: activeFontStack, breakAfter: 'avoid' }}
                   >
-                    {renderParagraphContent(para, pIdx)}
-                  </p>
-                );
-              })}
+                    {processedTitle}
+                  </h1>
+                  {paginatedParagraphNodes}
+                </div>
+              </div>
             </div>
 
-            {/* Subtle live page-edge seam shadow following finger drag */}
-            {dragOffset !== 0 &&
-              ((dragOffset < 0 && pageIndex < totalPages - 1) ||
-                (dragOffset > 0 && pageIndex > 0)) && (
-                <div
-                  className="pointer-events-none absolute inset-y-0 z-10 w-6"
-                  style={{
-                    left: `${
-                      dragOffset < 0
-                        ? (pageStep || paginatedMetrics.step) + dragOffset - 12
-                        : dragOffset - 12
-                    }px`,
-                    background:
-                      dragOffset < 0
-                        ? `linear-gradient(90deg, transparent 0%, ${
-                            theme.isDark
-                              ? 'rgba(0,0,0,0.45)'
-                              : 'rgba(28,22,14,0.14)'
-                          } 50%, transparent 100%)`
-                        : `linear-gradient(270deg, transparent 0%, ${
-                            theme.isDark
-                              ? 'rgba(0,0,0,0.45)'
-                              : 'rgba(28,22,14,0.14)'
-                          } 50%, transparent 100%)`,
-                  }}
-                />
-              )}
-
-            {/* Chapter boundary pull hint pill */}
+            {/* Chapter boundary pull hint pill (pinned to viewport) */}
             {chapterPullHint && (
               <div
                 className={`pointer-events-none absolute top-1/2 z-20 max-w-[70%] -translate-y-1/2 truncate rounded-full border px-3.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-md transition-opacity ${
@@ -2081,11 +2246,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Bottom Toolbar (Auto-hide) */}
       <nav
-        className={`fixed inset-x-0 bottom-0 z-30 border-t backdrop-blur-md transition-transform duration-250 ${
+        className={`apple-glass fixed inset-x-0 bottom-0 z-30 border-t transition-transform duration-300 ${
           showChrome ? 'translate-y-0' : 'translate-y-full'
         }`}
         style={{
-          background: `${theme.surface}f2`,
+          background: theme.isDark
+            ? 'rgba(18, 18, 22, 0.88)'
+            : 'rgba(255, 255, 255, 0.9)',
           borderColor: theme.border,
           paddingBottom: 'env(safe-area-inset-bottom)',
         }}
@@ -2097,7 +2264,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <button
               disabled={chapterIndex === 0}
               onClick={() => goToChapter(chapterIndex - 1, { ratio: 0 })}
-              className="shrink-0 rounded-lg px-2 py-1 hover:opacity-75 disabled:opacity-35"
+              className="shrink-0 rounded-full px-2.5 py-1 hover:opacity-75 disabled:opacity-35"
             >
               上一章
             </button>
@@ -2109,12 +2276,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               onChange={(e) =>
                 goToChapter(Number(e.target.value), { ratio: 0, pageTarget: 'start' })
               }
-              className="flex-1 accent-amber-700"
+              className="flex-1 accent-neutral-800 dark:accent-neutral-200"
             />
             <button
               disabled={chapterIndex >= chapters.length - 1}
               onClick={() => goToChapter(chapterIndex + 1, { ratio: 0 })}
-              className="shrink-0 rounded-lg px-2 py-1 hover:opacity-75 disabled:opacity-35"
+              className="shrink-0 rounded-full px-2.5 py-1 hover:opacity-75 disabled:opacity-35"
             >
               下一章
             </button>
